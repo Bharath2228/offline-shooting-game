@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>SIEGE PROTOCOL — Offline Tactical Survival</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<canvas id="game"></canvas>
+
+<!-- ===================== MAIN MENU ===================== -->
+<div id="menu" class="screen">
+  <div class="menu-box">
+    <h1>SIEGE<span>PROTOCOL</span></h1>
+    <p class="tagline">Offline Tactical Survival — Hold the line.</p>
+
+    <div class="menu-stats">
+      <div><span id="bestWave">0</span><label>Best Wave</label></div>
+      <div><span id="bestScore">0</span><label>Best Score</label></div>
+      <div><span id="bestKills">0</span><label>Best Kills</label></div>
+    </div>
+
+    <button id="startBtn" class="btn">START MISSION</button>
+    <button id="howtoBtn" class="btn secondary">HOW TO PLAY</button>
+
+    <div class="credits">No internet required. All assets generated on-device.</div>
+  </div>
+</div>
+
+<!-- ===================== HOW TO PLAY ===================== -->
+<div id="howto" class="screen hidden">
+  <div class="menu-box">
+    <h2>FIELD MANUAL</h2>
+    <div class="howto-grid">
+      <div><b>WASD</b><span>Move</span></div>
+      <div><b>MOUSE</b><span>Aim</span></div>
+      <div><b>LEFT CLICK</b><span>Fire</span></div>
+      <div><b>R</b><span>Reload</span></div>
+      <div><b>1-4 / SCROLL</b><span>Switch Weapon</span></div>
+      <div><b>SHIFT</b><span>Sprint (no firing)</span></div>
+      <div><b>SPACE</b><span>Pause</span></div>
+    </div>
+    <p class="hint">Bullets travel in real time and drop off in damage at range. Sustained fire widens your spread — let it cool.
+    Watch for the red laser: snipers telegraph their shot. Tanks shrug off small arms — flank or focus fire.
+    Ammo crates and medkits spawn between waves — walk over them to collect.</p>
+    <button id="backBtn" class="btn">BACK</button>
+  </div>
+</div>
+
+<!-- ===================== PAUSE ===================== -->
+<div id="pause" class="screen hidden">
+  <div class="menu-box">
+    <h2>PAUSED</h2>
+    <button id="resumeBtn" class="btn">RESUME</button>
+    <button id="quitBtn" class="btn secondary">QUIT TO MENU</button>
+  </div>
+</div>
+
+<!-- ===================== GAME OVER ===================== -->
+<div id="gameover" class="screen hidden">
+  <div class="menu-box">
+    <h2 class="go-title">YOU WERE OVERRUN</h2>
+    <div class="menu-stats">
+      <div><span id="goWave">0</span><label>Wave Reached</label></div>
+      <div><span id="goScore">0</span><label>Score</label></div>
+      <div><span id="goKills">0</span><label>Kills</label></div>
+    </div>
+    <button id="retryBtn" class="btn">RETRY</button>
+    <button id="menuBtn" class="btn secondary">MAIN MENU</button>
+  </div>
+</div>
+
+<!-- ===================== WAVE BANNER ===================== -->
+<div id="waveBanner" class="hidden">
+  <div id="waveBannerText"></div>
+</div>
+
+<!-- ===================== HUD ===================== -->
+<div id="hud" class="hidden">
+  <div id="vignette"></div>
+  <div id="hitDirections"></div>
+
+  <div id="topbar">
+    <div class="wavebox">WAVE <span id="hudWave">1</span></div>
+    <div class="scorebox">SCORE <span id="hudScore">0</span></div>
+    <div class="killbox">KILLS <span id="hudKills">0</span></div>
+  </div>
+
+  <div id="bottombar">
+    <div id="statusBars">
+      <div class="bar health"><div id="healthFill" class="fill"></div><span id="healthText">100</span></div>
+      <div class="bar stamina"><div id="staminaFill" class="fill"></div></div>
+    </div>
+
+    <div id="weaponPanel">
+      <div id="weaponName">PISTOL</div>
+      <div id="ammoRow">
+        <span id="ammoMag">12</span><span class="sep">/</span><span id="ammoReserve">60</span>
+      </div>
+      <div id="reloadBar"><div id="reloadFill"></div></div>
+      <div id="weaponSlots"></div>
+    </div>
+  </div>
+
+  <div id="crosshair">
+    <div class="ch-line ch-top"></div>
+    <div class="ch-line ch-bottom"></div>
+    <div class="ch-line ch-left"></div>
+    <div class="ch-line ch-right"></div>
+  </div>
+
+  <div id="hitmarker"></div>
+  <div id="lowAmmoWarn" class="hidden">RELOAD</div>
+</div>
+
+<script src="game.js"></script>
+</body>
+</html>
