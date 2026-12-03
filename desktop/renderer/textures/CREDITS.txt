@@ -1,0 +1,8 @@
+PBR texture credits (bundled locally, CC0 — no attribution legally required, credited anyway):
+
+ground_*.jpg  — "Dirt" texture, Poly Haven (https://polyhaven.com/a/dirt), CC0
+bunker_*.jpg  — "Chipped Concrete" texture, Poly Haven (https://polyhaven.com/a/chipped_concrete), CC0
+rock_*.jpg    — "Dark Rock" texture, Poly Haven (https://polyhaven.com/a/dark_rock), CC0
+metal_*.jpg   — "Metal Plate" texture, Poly Haven (https://polyhaven.com/a/metal_plate), CC0
+
+All textures: diffuse + normal (OpenGL) + roughness maps, 1k resolution, JPEG.

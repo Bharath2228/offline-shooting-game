@@ -2,3 +2,8 @@
 Thumbs.db
 *.log
 .claude/
+
+# desktop (Electron) app build artifacts
+desktop/node_modules/
+desktop/dist/
+desktop/out/

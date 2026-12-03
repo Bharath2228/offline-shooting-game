@@ -1,0 +1,26 @@
+{
+  "name": "operation-sentinel",
+  "productName": "Operation Sentinel",
+  "version": "1.0.0",
+  "description": "Realistic offline 3D first-person tactical defense game — Indian Army outpost vs. hostile infiltrators.",
+  "main": "main.js",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder"
+  },
+  "devDependencies": {
+    "electron": "^33.0.0",
+    "electron-builder": "^25.0.0"
+  },
+  "dependencies": {
+    "three": "^0.169.0"
+  },
+  "build": {
+    "appId": "com.sentinel.game",
+    "productName": "Operation Sentinel",
+    "directories": { "output": "dist" },
+    "files": ["main.js", "preload.js", "renderer/**/*"],
+    "win": { "target": "portable" }
+  }
+}

@@ -1,0 +1,17 @@
+Audio credits (bundled locally, no internet required to play):
+
+insas.wav, pistol.wav, shotgun.wav, enemy_rifle.wav
+  Source: "Gunshot Sounds" by Vincent Sevedge (2009)
+  https://opengameart.org/content/gunshot-sounds
+  License: Creative Commons Attribution 3.0 Unported (CC-BY 3.0)
+  https://creativecommons.org/licenses/by/3.0/
+  (trimmed/normalized from the original multi-shot recordings)
+
+smg.mp3
+  Source: "Light Machine Gun" by KuraiWolf
+  https://opengameart.org/content/light-machine-gun
+  License: Creative Commons Attribution 4.0 (CC-BY 4.0)
+  https://creativecommons.org/licenses/by/4.0/
+
+All other sounds (reload, footsteps, impacts, hit markers, pickups, ambience,
+UI jingles) are synthesized at runtime via the Web Audio API — no files.
