@@ -359,3 +359,27 @@ kbd { font-family: var(--cond); font-weight: 600; font-size: 15px; letter-spacin
 #hudSupport { color: #e0a46a; }
 #stanceRow span { white-space: nowrap; }
 #hudSupport.spent { opacity: 0.4; }
+
+/* ===================== MEMORIAL CARD ===================== */
+.screen.memorial {
+  background: radial-gradient(ellipse at 50% 40%, rgba(14, 13, 11, 0.9) 0%, rgba(6, 6, 5, 0.97) 70%);
+  display: flex; align-items: center; justify-content: center;
+  animation: memorialIn 2.4s ease-out both;
+}
+@keyframes memorialIn { from { opacity: 0; } to { opacity: 1; } }
+.memorial-card { width: min(600px, 86vw); text-align: center; }
+.memorial-card .eyebrow { letter-spacing: 0.5em; }
+.memorial-rule { width: 56px; height: 1px; background: var(--accent-dim); margin: 6px auto 26px; }
+.memorial-name {
+  font-family: var(--cond); font-weight: 600; font-size: 46px; line-height: 1.05;
+  letter-spacing: 0.04em; color: var(--ink);
+}
+.memorial-award {
+  font-family: var(--cond); font-weight: 500; font-size: 15px; letter-spacing: 0.26em;
+  text-transform: uppercase; color: var(--accent); margin: 12px 0 30px;
+}
+.memorial-text p { font-size: 15px; line-height: 1.75; color: var(--ink-2); margin-bottom: 14px; }
+.memorial-foot {
+  font-family: var(--cond); font-size: 13px; letter-spacing: 0.24em; text-transform: uppercase;
+  color: var(--ink-3); margin: 26px 0 34px;
+}

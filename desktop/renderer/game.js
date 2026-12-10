@@ -1113,6 +1113,7 @@ function computeSpawnMarkers() {
 
 //////////////////////// STORIES: abandoned gear and found letters ////////////////////////
 let stories = [];        // { pos, def, found }
+let caches = [];         // { x, z, def, used } — ammunition left on the hill, used once
 let storyNear = null;
 let letterOpen = null;
 
@@ -1212,11 +1213,31 @@ function updateStories() {
       if (d < best) { best = d; storyNear = st; }
     }
   }
-  el("interact").classList.toggle("hidden", !storyNear);
+  let cacheNear = null;
+  if (!storyNear && player.alive) {
+    for (const c of caches) {
+      if (!c.used && Math.hypot(c.x - yawObject.position.x, c.z - yawObject.position.z) < 2.6) cacheNear = c;
+    }
+  }
+  el("interact").classList.toggle("hidden", !storyNear && !cacheNear);
   if (storyNear) {
     el("interactText").textContent = storyNear.found ? "Read again" : (storyNear.def.kind === "slate" ? "Look closer" : "Read");
     if (Input.pressed.KeyF) openLetter(storyNear);
+  } else if (cacheNear) {
+    el("interactText").textContent = cacheNear.def.prompt || "Take ammunition";
+    if (Input.pressed.KeyF) useCache(cacheNear);
   }
+}
+
+function useCache(c) {
+  c.used = true;
+  const d = c.def;
+  player.weapons.forEach(w => { w.reserve = Math.min(w.def.reserveMax, w.reserve + Math.floor(w.def.reserveMax * (d.ammo ?? 0.5))); });
+  player.grenades = Math.min(GRENADE_MAX, player.grenades + (d.grenades ?? 0));
+  if (d.health) player.health = Math.min(player.maxHealth, player.health + d.health);
+  stats.caches = (stats.caches || 0) + 1;
+  Audio_.pickupSound();
+  showToast(d.toast || "RESUPPLIED");
 }
 
 function clearLevel() {
@@ -1251,10 +1272,16 @@ function buildLevel(mission) {
 
   const keepClear = [];
   stories = [];
+  caches = [];
   if (mission) {
     mission.structures.forEach(buildStructure);
     (mission.stories || []).forEach(buildStory);
     (mission.stories || []).forEach(s => keepClear.push({ x: s.x, z: s.z, r: 4 }));
+    (mission.caches || []).forEach(c => {
+      buildStory({ x: c.x, z: c.z, rot: c.rot, items: c.items });
+      caches.push({ x: c.x, z: c.z, def: c, used: false });
+      keepClear.push({ x: c.x, z: c.z, r: 4 });
+    });
     keepClear.push({ x: mission.playerStart.x, z: mission.playerStart.z, r: 6 });
     mission.structures.forEach(s => keepClear.push({ x: s.x, z: s.z, r: (s.r ?? Math.max(s.w ?? 0, s.d ?? 0) / 2) + 4 }));
     mission.objectives.forEach(o => { if (o.x !== undefined) keepClear.push({ x: o.x, z: o.z, r: 5 }); });
@@ -1969,7 +1996,7 @@ function fire(w, dt) {
     // find enemy hits sorted by distance
     const hits = [];
     for (const e of enemies) {
-      if (!e.alive) continue;
+      if (!e.alive || e.hidden) continue;
       const center = new THREE.Vector3(e.group.position.x, e.group.position.y + e.type.height * 0.5, e.group.position.z);
       const t = raySphereHitDistance(_origin, _dir, center, e.hitRadius);
       if (t !== null && t <= def.range && t < obsDist) hits.push({ e, t });
@@ -2338,12 +2365,27 @@ const ENEMY_TYPES = {
   charger: { height: 1.7, radius: 0.4, hp: 26, speed: 5.0, color: 0x7a4a24, dmg: 13, fireRate: 1300, melee: true, score: 15 },
   heavy: { height: 2.05, radius: 0.62, hp: 160, speed: 1.75, color: 0x45201f, dmg: 18, fireRate: 320, range: 34, accuracy: 0.05, score: 35 },
   marksman: { height: 1.72, radius: 0.4, hp: 36, speed: 2.0, color: 0x3c3448, dmg: 48, fireRate: 3200, range: 80, accuracy: 0.007, telegraph: true, score: 25 },
+  // duel sniper: never moves on foot, shoots only the player, shows a scope glint
+  // instead of a laser while aiming, and changes hide when shot at
+  sniper: { height: 1.72, radius: 0.4, hp: 20, speed: 0, color: 0x3c3448, dmg: 62, fireRate: 5200, range: 140, accuracy: 0.0035, glint: true, aimTime: 1.4, playerOnly: true, score: 50 },
 };
+
+// scope glint: a soft star of light, drawn once
+const glintTex = makeCanvasTexture(64, 64, (ctx, w, h) => {
+  const g = ctx.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, w / 2);
+  g.addColorStop(0, "rgba(255,255,245,1)");
+  g.addColorStop(0.18, "rgba(255,248,220,0.85)");
+  g.addColorStop(0.5, "rgba(255,240,200,0.12)");
+  g.addColorStop(1, "rgba(255,240,200,0)");
+  ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
+  ctx.fillStyle = "rgba(255,255,240,0.7)";
+  ctx.fillRect(0, h / 2 - 1, w, 2); ctx.fillRect(w / 2 - 1, 0, 2, h);
+});
 
 let enemies = [];
 const laserMat = new THREE.LineBasicMaterial({ color: 0xff3333, transparent: true, opacity: 0.7, fog: false });
 
-const ENEMY_TINT = { rifleman: null, charger: 0xc9bca4, heavy: 0x8c8478, marksman: 0xa9a49a };
+const ENEMY_TINT = { rifleman: null, charger: 0xc9bca4, heavy: 0x8c8478, marksman: 0xa9a49a, sniper: 0x9a968c };
 function buildEnemyMesh(t, typeName) {
   if (SOLDIER) {
     const inst = SOLDIER.make({ height: t.height, tint: ENEMY_TINT[typeName] ?? null });
@@ -2448,13 +2490,24 @@ function spawnEnemy(typeName, opts = {}) {
     laser.visible = false;
     scene.add(laser);
   }
+  let glint = null;
+  if (t.glint) {
+    glint = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: glintTex, color: 0xffffff, transparent: true, opacity: 0, depthWrite: false,
+      blending: THREE.AdditiveBlending, fog: false,
+    }));
+    glint.scale.set(1.1, 1.1, 1);
+    glint.position.set(0.05, t.height * 0.84, 0.4);
+    group.add(glint);
+  }
 
   enemies.push({
     typeName, type: t, group, bodyMat, hpUI,
     hp: t.hp, maxHp: t.hp, alive: true,
     hitRadius: t.radius * 1.05,
     lastFire: performance.now() + rand(0, 600),
-    telegraphing: false, telegraphT: 0, laser,
+    telegraphing: false, telegraphT: 0, laser, glint, glintT: rand(2, 4), glintOn: 0,
+    hides: opts.hides || null, hideI: 0, shots: 0, relocT: 0, hidden: false,
     hitFlash: 0,
     mixer, actions, anim: null, lastX: m.x, lastZ: m.z,
     anchor: opts.anchor || null, leash: opts.leash || 0, tag: opts.tag ?? null,
@@ -2481,6 +2534,7 @@ function damageEnemy(e, dmg, by = null) {
     }
     maybeDropPickup(e.group.position.x, e.group.position.z);
     if (e.laser) scene.remove(e.laser);
+    if (e.glint) e.glint.visible = false;
     if (e.mixer && e.actions.rifle_death_from_front_headshot) {
       e.hpUI.spr.visible = false;
       e.bodyMat.emissive.setHex(0x000000);
@@ -2720,7 +2774,8 @@ function callContact(m, e) {
   const dir = bearingWord(yawObject.position.x, yawObject.position.z, e.group.position.x, e.group.position.z);
   const d = Math.max(10, Math.round(dist2D(yawObject.position.x, yawObject.position.z, e.group.position.x, e.group.position.z) / 10) * 10);
   let line;
-  if (e.typeName === "marksman") line = choice([`Sniper, ${dir}! Keep your head down!`, `Marksman ${dir}, ${d} metres!`]);
+  if (e.typeName === "sniper") line = choice([`Sniper, ${dir}, ${d} metres — on the crag!`, `Glint, ${dir}! He's about ${d} metres out.`]);
+  else if (e.typeName === "marksman") line = choice([`Sniper, ${dir}! Keep your head down!`, `Marksman ${dir}, ${d} metres!`]);
   else if (e.typeName === "heavy") line = `Machine gun, ${dir}, ${d} metres!`;
   else if (e.typeName === "charger") line = choice([`They're rushing us from the ${dir}!`, `Runners, ${dir}!`]);
   else line = choice([`Contact ${dir}, ${d} metres!`, `Enemy ${dir}, ${d} metres!`, `Movement ${dir}, ${d} metres.`]);
@@ -2952,7 +3007,7 @@ function updateSquad(dt) {
       const eye = mateEye(m, true);
       let best = null, bs = Infinity;
       for (const e of enemies) {
-        if (!e.alive) continue;
+        if (!e.alive || e.hidden) continue;
         const d = dist2D(pos.x, pos.z, e.group.position.x, e.group.position.z);
         if (d > 75) continue;
         const ep = new THREE.Vector3(e.group.position.x, e.group.position.y + e.type.height * 0.6, e.group.position.z);
@@ -2960,6 +3015,7 @@ function updateSquad(dt) {
         squadContactT = squadClock;
         squadThreat.x = e.group.position.x; squadThreat.z = e.group.position.z;
         if (!e.spotted) { e.spotted = true; callContact(m, e); }
+        if (e.type.playerOnly) continue;
         const s = d - (e.target === m ? 10 : 0) - (e.typeName === "marksman" ? 6 : 0);
         if (s < bs) { bs = s; best = e; }
       }
@@ -3274,17 +3330,55 @@ function nearestDownedMate() {
   return best;
 }
 
+// The duel sniper glints now and then while he watches. After two shots, or
+// when a round comes close, he slips away and turns up at his next hide.
+// Returns true while he is out of sight between hides.
+function updateSniperHide(e, dt, now) {
+  if (e.relocT > 0) {
+    e.relocT -= dt;
+    if (e.relocT > 0) return true;
+    e.group.visible = true; e.hidden = false;
+    e.shots = 0; e.suppressed = 0; e.flinch = 0; e.spotted = false;
+    e.lastFire = now - e.type.fireRate + 3200;
+    e.glintT = 0.8; // settling into the new hide gives him away
+    const m = okMates()[0];
+    if (m) bark(m, choice(["He's moved! Watch for the glint.", "He's shifted — somewhere new on the crag."]), 2);
+    return false;
+  }
+  const pinned = (e.suppressed || 0) > 0 || (e.flinch || 0) > 0.4;
+  if (e.hides && e.hides.length > 1 && (e.shots >= 2 || pinned)) {
+    e.relocT = rand(5, 7);
+    e.hidden = true; e.group.visible = false;
+    e.telegraphing = false; e.glintOn = 0; e.glint.material.opacity = 0;
+    e.hideI = (e.hideI + 1) % e.hides.length;
+    const h = e.hides[e.hideI];
+    e.group.position.set(h.x, groundY(h.x, h.z), h.z);
+    e.lastX = h.x; e.lastZ = h.z;
+    e.anchor = { x: h.x, z: h.z };
+    stats.sniperMoves = (stats.sniperMoves || 0) + 1;
+    return true;
+  }
+  e.glintT -= dt;
+  if (e.glintT <= 0) { e.glintOn = 0.25; e.glintT = rand(3.5, 6.5); }
+  if (e.glintOn > 0) e.glintOn -= dt;
+  const d = dist2D(e.group.position.x, e.group.position.z, yawObject.position.x, yawObject.position.z);
+  e.glint.scale.setScalar(Math.max(1.1, d * 0.03));
+  e.glint.material.opacity = e.glintOn > 0 ? (e.telegraphing ? 0.7 + 0.3 * Math.sin(now / 45) : 0.85) : 0;
+  return false;
+}
+
 function updateEnemies(dt) {
   const now = performance.now();
   const playerPos2 = { x: yawObject.position.x, z: yawObject.position.z };
   for (const e of enemies) {
     if (!e.alive) continue;
     const t = e.type;
+    if (t.glint && updateSniperHide(e, dt, now)) continue;
     // fight whoever is closest and visible: the player or one of the section
     e.retarget = (e.retarget ?? 0) - dt;
     if (e.retarget <= 0 || (e.target && e.target !== "player" && e.target.state !== "ok")) {
       e.retarget = rand(0.7, 1.1);
-      e.target = squad.length ? pickEnemyTarget(e) : "player";
+      e.target = squad.length && !t.playerOnly ? pickEnemyTarget(e) : "player";
     }
     const mate = e.target && e.target !== "player" ? e.target : null;
     const tgtX = mate ? mate.group.position.x : playerPos2.x;
@@ -3321,19 +3415,23 @@ function updateEnemies(dt) {
       }
 
       const pinned = (e.suppressed || 0) > 0 || (e.flinch || 0) > 0.4;
-      if (pinned && e.telegraphing) { e.telegraphing = false; e.laser.visible = false; }
+      if (pinned && e.telegraphing) { e.telegraphing = false; if (e.laser) e.laser.visible = false; }
       if (hasLOS && d <= t.range && targetAlive && !pinned) {
-        if (t.telegraph) {
-          if (!e.telegraphing && now - e.lastFire > t.fireRate) { e.telegraphing = true; e.telegraphT = 0; e.laser.visible = true; }
+        if (t.telegraph || t.glint) {
+          if (!e.telegraphing && now - e.lastFire > t.fireRate) { e.telegraphing = true; e.telegraphT = 0; if (e.laser) e.laser.visible = true; }
           if (e.telegraphing) {
             e.telegraphT += dt;
-            const pts = [eyePos.clone(), playerEye.clone()];
-            e.laser.geometry.setFromPoints(pts);
-            e.laser.material.opacity = 0.35 + Math.sin(performance.now() / 40) * 0.3;
-            if (e.telegraphT >= 0.55) {
+            if (e.laser) {
+              const pts = [eyePos.clone(), playerEye.clone()];
+              e.laser.geometry.setFromPoints(pts);
+              e.laser.material.opacity = 0.35 + Math.sin(performance.now() / 40) * 0.3;
+            }
+            if (e.glint) e.glintOn = 0.1; // scope held on you: the glint stays lit
+            if (e.telegraphT >= (t.aimTime ?? 0.55)) {
               if (mate) shootAtMate(e, t, mate); else shootAtPlayer(e, t);
-              e.telegraphing = false; e.laser.visible = false;
+              e.telegraphing = false; if (e.laser) e.laser.visible = false;
               e.lastFire = now;
+              e.shots++;
             }
           }
         } else if (now - e.lastFire > t.fireRate) {
@@ -3418,7 +3516,10 @@ function makePickupMesh(type) {
   mesh.castShadow = true;
   return mesh;
 }
+// a "scarce" mission drops nothing: what you carry, and the caches, are all there is
+const scarce = () => mode === "campaign" && !!mission?.scarce;
 function maybeDropPickup(x, z) {
+  if (scarce()) return;
   if (Math.random() < 0.12) {
     const type = Math.random() < 0.5 ? "ammo" : "health";
     const mesh = makePickupMesh(type);
@@ -3428,6 +3529,7 @@ function maybeDropPickup(x, z) {
   }
 }
 function spawnWavePickups() {
+  if (scarce()) return;
   const n = randInt(1, 3);
   for (let i = 0; i < n; i++) {
     const x = rand(-ARENA_HALF + 6, ARENA_HALF - 6), z = rand(-ARENA_HALF + 6, ARENA_HALF - 6);
@@ -3543,8 +3645,16 @@ function startObjective(i, instantLight = false) {
   obj = { def: o, wave: 0, toSpawn: [], cooldown: 0, between: 0, done: false };
   if (o.type === "clear") {
     o.enemies.forEach(en => spawnEnemy(en.type, {
-      x: en.x, z: en.z, anchor: { x: en.x, z: en.z }, leash: o.leash, tag: i,
+      x: en.x, z: en.z, anchor: { x: en.x, z: en.z }, leash: o.leash, tag: i, hides: en.hides,
     }));
+    if (o.duel && okMates().length) {
+      // the section goes to ground; the shot is the player's to find
+      issueOrder("hold");
+      (o.duel.barks || []).forEach((line, k) => setTimeout(() => {
+        const live = okMates();
+        if (live.length && objIndex === i) bark(live[k % live.length], line, 3);
+      }, 1600 + k * 3200));
+    }
   } else if (o.type === "survive") {
     obj.toSpawn = [...o.waves[0]];
     obj.cooldown = 1.5;
@@ -3638,6 +3748,11 @@ function completeObjective() {
     return;
   }
   showWaveBanner("OBJECTIVE COMPLETE");
+  if (obj.def.duel && okMates().length) {
+    const live = okMates();
+    bark(live[0], obj.def.duel.done || "He's down. Good shooting.", 3);
+    setTimeout(() => { if (okMates().length) issueOrder("follow"); }, 1500);
+  }
   spawnWavePickups();
   startObjective(objIndex + 1);
   saveCheckpoint();
@@ -3655,6 +3770,7 @@ function saveCheckpoint() {
     squad: squad.map(m => m.state !== "dead"),
     support: { ...support },
     squadSize: squad.length,
+    caches: caches.map(c => c.used),
     stats: { ...stats },
     score, kills,
   };
@@ -3672,6 +3788,7 @@ function restoreCheckpoint() {
   player.weapons.forEach((w, i) => { w.ammo = c.weapons[i].ammo; w.reserve = c.weapons[i].reserve; });
   player.weaponIndex = c.weaponIndex;
   player.grenades = Math.max(1, c.grenades);
+  caches.forEach((k, i) => { k.used = !!c.caches?.[i]; });
   // time, shots, damage and deaths stay cumulative across retries; kills roll
   // back because the checkpoint's enemies respawn
   stats.kills = c.stats.kills;
@@ -3773,7 +3890,7 @@ function updateMinimap() {
   }
 
   for (const e of enemies) {
-    if (!e.alive) continue;
+    if (!e.alive || e.hidden || (e.glint && !(e.glintOn > 0))) continue;
     const [mx, my] = toMap(e.group.position.x, e.group.position.z);
     mmCtx.fillStyle = MINIMAP_ENEMY_COLOR[e.typeName] || "#e2574a";
     mmCtx.beginPath(); mmCtx.arc(mx, my, 3.2, 0, TAU); mmCtx.fill();
@@ -3891,7 +4008,7 @@ let gameState = "menu";
 let screenShake = 0;
 let lastTime = 0;
 
-const SCREENS = ["menu", "howto", "pause", "gameover", "warroom", "kia", "debrief"];
+const SCREENS = ["menu", "howto", "pause", "gameover", "warroom", "kia", "debrief", "memorial"];
 function setScreen(id) {
   SCREENS.forEach(s => el(s).classList.add("hidden"));
   if (id) el(id).classList.remove("hidden");
@@ -3976,6 +4093,10 @@ async function startMission(m) {
   applyAtmosphere(m);
   clearSceneDynamics();
   initPlayer(m.playerStart, m.loadout);
+  if (m.scarce) {
+    player.weapons.forEach(w => { w.reserve = Math.floor(w.def.reserveMax * m.scarce.reserve); });
+    player.grenades = m.scarce.grenades ?? player.grenades;
+  }
   spawnSquad(m.squad ?? 0, m.playerStart);
   support = { artillery: m.support?.artillery ?? 0, air: 0 };
   stats = freshStats();
@@ -4018,8 +4139,20 @@ function onMissionComplete() {
     (stats.revives ? ` · ${stats.revives} revived by you` : "");
   el("aarLetters").textContent = `${stories.filter(s => s.found).length} of ${stories.length}`;
   el("debriefText").innerHTML = mission.debrief.map(p => `<p>${p}</p>`).join("");
+  const last = MISSIONS.filter(x => x.available).pop() === mission;
+  el("debriefBtn").textContent = last ? "Campaign complete — Return to War Room" : "Return to War Room";
 
-  setTimeout(() => { el("hud").classList.add("hidden"); setScreen("debrief"); }, 2200);
+  const mem = mission.memorial;
+  if (mem) fillMemorial(mem);
+  setTimeout(() => { el("hud").classList.add("hidden"); setScreen(mem ? "memorial" : "debrief"); }, 2200);
+}
+
+function fillMemorial(mem) {
+  el("memorialEyebrow").textContent = mem.eyebrow || "IN MEMORY";
+  el("memorialName").textContent = mem.name;
+  el("memorialAward").textContent = mem.award || "";
+  el("memorialText").innerHTML = mem.lines.map(p => `<p>${p}</p>`).join("");
+  el("memorialFoot").textContent = mem.foot || "";
 }
 
 function onSquadLost() {
@@ -4140,6 +4273,7 @@ el("menuBtn").onclick = () => { loadBest(); setScreen("menu"); };
 el("kiaRetryBtn").onclick = retryFromCheckpoint;
 el("kiaRestartBtn").onclick = () => startMission(mission);
 el("kiaAbortBtn").onclick = abortToWarRoom;
+el("memorialBtn").onclick = () => setScreen("debrief");
 el("debriefBtn").onclick = () => { gameState = "menu"; mode = "endless"; openWarRoom(); };
 loadBest();
 
@@ -4434,8 +4568,15 @@ if (SNAP.get("snapshot")) {
     if (screen === "warroom") { openWarRoom(); return; }
     if (screen === "briefing") { openBriefing(MISSIONS[0]); return; }
     if (screen === "menu") return;
+    if (screen === "memorial") { fillMemorial(MISSIONS.find(x => x.memorial).memorial); setScreen("memorial"); return; }
     const m = MISSIONS.find(x => x.id === SNAP.get("mission"));
     if (m) await startMission(m); else await startEndless();
+    if (m && SNAP.get("obj")) {
+      // start at a later objective, e.g. obj=2 for the Point 4875 duel
+      enemies.forEach(e => { e.alive = false; scene.remove(e.group); }); enemies = [];
+      startObjective(Number(SNAP.get("obj")), true);
+      if (SNAP.get("pose")?.includes("glint")) setInterval(() => enemies.forEach(e => { if (e.glint) { e.glintOn = 1; e.lastFire = performance.now(); } }), 100);
+    }
     const cam = (SNAP.get("cam") || "").split(",").map(Number);
     if (cam.length === 4) {
       yawObject.position.x = cam[0]; yawObject.position.z = cam[1];
@@ -4497,10 +4638,96 @@ if (SNAP.get("snapshot")) {
     if (SNAP.get("test") === "strike") await runStrikeTest();
     if (SNAP.get("test") === "move") await runMoveTest();
     if (SNAP.get("test") === "element") await runElementTest();
+    if (SNAP.get("test") === "duel") await runDuelTest();
   })();
 }
 
 // Dev-only: section AI — formation, contact, cover, orders, down/revive, failure.
+// Point 4875: scarce supply, the caches, and the sniper duel against the real AI
+async function runDuelTest() {
+  const log = (...a) => console.warn("[duel]", ...a);
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+  const radio = [];
+  new MutationObserver(() => { for (const n of el("radio").children) { const t = n.textContent; if (!radio.includes(t)) radio.push(t); } })
+    .observe(el("radio"), { childList: true });
+  log("0 scarce start: reserves", player.weapons.map(w => w.reserve).join("/"), "of", player.weapons.map(w => w.def.reserveMax).join("/"),
+      "| grenades", player.grenades, "| squad", squad.map(m => m.callsign).join(","));
+  // a kill drops nothing on this mission
+  spawnEnemy("rifleman", { x: 6, z: 30, anchor: { x: 6, z: 30 }, leash: 0.1 });
+  for (let i = 0; i < 30; i++) { const f = enemies[enemies.length - 1]; f.alive = true; f.hp = 1; damageEnemy(f, 5); }
+  log("0b 30 kills -> pickups dropped:", pickups.length);
+  enemies.forEach(e => { e.alive = false; scene.remove(e.group); }); enemies = [];
+
+  // cache 1
+  const c1 = caches[0];
+  player.weapons[0].reserve = 10;
+  yawObject.position.x = c1.x + 1; yawObject.position.z = c1.z;
+  await wait(400);
+  const prompt = el("interactText").textContent, shown = !el("interact").classList.contains("hidden");
+  Input.pressed.KeyF = true;
+  await wait(300);
+  log("1 cache: prompt", shown, `"${prompt}"`, "| rifle reserve 10 ->", player.weapons[0].reserve, "| used", c1.used, "| toast", el("toast").textContent);
+  Input.pressed.KeyF = true; await wait(300);
+  log("1b second F on a used cache -> reserve", player.weapons[0].reserve);
+
+  // the duel
+  startObjective(2);
+  const sx = 6, sz = 6;
+  const keep = () => { player.health = player.maxHealth; yawObject.position.x = sx; yawObject.position.z = sz; };
+  squad.forEach((m, k) => { m.group.position.x = sx - 2 - k * 2; m.group.position.z = sz + 2; });
+  const sn = enemies.find(e => e.typeName === "sniper");
+  const d0 = dist2D(sx, sz, sn.group.position.x, sn.group.position.z);
+  let glints = 0, wasLit = false, matesOnHim = 0, hpDrops = 0, lastHp = player.health, onMap = 0;
+  for (let i = 0; i < 100; i++) {        // 20 s under his fire
+    lastHp = player.maxHealth; keep();
+    await wait(200);
+    if (player.health < lastHp) hpDrops++;
+    const lit = sn.glintOn > 0 && !sn.hidden;
+    if (lit && !wasLit) glints++;
+    wasLit = lit;
+    if (squad.some(m => m.target === sn)) matesOnHim++;
+    if (lit) onMap++;
+    if (sn.hidden) break;
+  }
+  log("2 duel:", el("objText").textContent);
+  log("  sniper at", sn.group.position.x.toFixed(0), sn.group.position.z.toFixed(0), `(${d0.toFixed(0)} m) | beacon`, beacon.visible,
+      "| section order", squadOrder.kind, "| glints seen", glints, "| shots at player", sn.shots + (stats.sniperMoves ? 2 : 0), "| hits on player", hpDrops,
+      "| frames any mate targeting him", matesOnHim);
+
+  // a close miss sends him to his next hide
+  if (!sn.hidden) {
+    playerHead.set(sx, groundY(sx, sz) + 1.7, sz);
+    const aim = new THREE.Vector3(sn.group.position.x + 1.0, sn.group.position.y + 1.4, sn.group.position.z).sub(playerHead).normalize();
+    suppressEnemies(playerHead, aim, 90);
+    await wait(250);
+  }
+  const from = `${sn.group.position.x.toFixed(0)},${sn.group.position.z.toFixed(0)}`;
+  log("3 near miss -> hidden", sn.hidden, "| visible", sn.group.visible, "| next hide", from);
+  let back = 0;
+  for (; back < 50 && sn.hidden; back++) { keep(); await wait(200); }
+  log("3b reappears after", (back * 0.2).toFixed(1), "s at", from, "| radio:", radio.filter(r => /moved|shifted/.test(r)).join(" / "));
+
+  // the player's own rifle, aimed down the sights, finishes it
+  sn.lastFire = performance.now() + 60000; // let the test aim without being shot
+  player.ads = 1; player.stance = "prone"; player.eyeH = STANCE.prone.eye;
+  let shots = 0;
+  for (; shots < 25 && sn.alive; shots++) {
+    keep();
+    const tgt = new THREE.Vector3(sn.group.position.x, sn.group.position.y + sn.type.height * 0.5, sn.group.position.z);
+    const eye = new THREE.Vector3(); camera.getWorldPosition(eye);
+    const dx = tgt.x - eye.x, dy = tgt.y - eye.y, dz = tgt.z - eye.z;
+    player.yaw = Math.atan2(-dx, -dz); player.pitch = Math.atan2(dy, Math.hypot(dx, dz));
+    player.recoilPitch = 0; player.recoilYaw = 0;
+    await wait(120);
+    const w = currentWeapon(); w.ammo = Math.max(w.ammo, 5); w.heat = 0; w.lastFire = -9999;
+    fire(w, 1 / 60);
+    await wait(500);
+  }
+  log("4 rifle at", dist2D(sx, sz, sn.group.position.x, sn.group.position.z).toFixed(0), "m: sniper dead", !sn.alive, "after", shots, "shots | objective ->", objIndex + 1, el("objText").textContent);
+  await wait(2200);
+  log("4b section order", squadOrder.kind, "| radio:", radio.slice(-8).join(" / "));
+}
+
 async function runElementTest() {
   const log = (...a) => console.warn("[element]", ...a);
   const wait = ms => new Promise(r => setTimeout(r, ms));
@@ -4549,6 +4776,7 @@ async function runMoveTest() {
     const fwd = dx * f.x + dz * f.z, side = dx * r.x + dz * r.z;
     log(`${key} at yaw ${yaw.toFixed(2)}: moved ${Math.hypot(dx, dz).toFixed(2)} m | along view ${fwd.toFixed(2)} | to the right ${side.toFixed(2)}`);
   };
+  await wait(1500); // let the first frames (shader compile, mission banner) pass before timing a key
   for (const yaw of [0, 1.2]) for (const k of ["KeyW", "KeyS", "KeyA", "KeyD"]) await tryKey(k, yaw);
 }
 
@@ -4771,6 +4999,11 @@ async function runFlowTest() {
   }
   log("  end of loop: state", gameState, "| obj", objIndex, "| wave", obj?.wave, "toSpawn", obj?.toSpawn?.length, "between", obj?.between?.toFixed(1), "| enemies", enemies.length, "| squad", squad.map(m => m.state).join(","), "| kia title", el("kiaTitle").textContent);
   await wait(2600);
+  if (mission.memorial) {
+    log("5a memorial card shown:", !el("memorial").classList.contains("hidden"), "|", el("memorialName").textContent, "|", el("memorialAward").textContent,
+        "| button:", el("debriefBtn").textContent);
+    el("memorialBtn").click();
+  }
   log("5 debrief shown:", !el("debrief").classList.contains("hidden"), "|", el("aarTime").textContent,
       "|", el("debriefMedal").textContent, "| saved:", JSON.stringify(loadProgress().completed));
 }

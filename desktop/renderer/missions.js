@@ -648,7 +648,215 @@ export const MISSIONS = [
     subtitle: "Campaign finale",
     sector: "Mushkoh valley",
     dateText: "July 1999",
-    available: false,
+    available: true,
     phase: 8,
+    seed: 4875,
+    time: "assault",
+    night: true,
+    // the climb in the dark, the duel at first light, the summit in full day
+    light: ["assault", "assault", "dawn", "day", "day", "day"],
+    weather: { snow: 0.2, drift: 0.45, wind: [2.6, -0.8] },
+    flares: { from: "objective", interval: [12, 18], first: 12, until: 2 },
+    loadout: [true, true, false, false],
+    squad: 2,
+    support: { artillery: 1 },
+    // nothing is dropped and nothing is brought up: what you carry and two caches
+    scarce: { reserve: 0.4, grenades: 1 },
+    playerStart: { x: 6, z: 48, yaw: 0.05 },
+
+    // The longest and steepest climb in the campaign: lower slopes, a shoulder
+    // with an outpost, a flat top, then the summit. A crag stands off to the west
+    // across a gully — a sniper's ground.
+    terrain: {
+      rise: 0.55, riseStart: 52, snowLine: 10,
+      features: [
+        { x: 4, z: 30, r: 10, h: 2 },
+        { x: 6, z: 5, r: 12, h: 3.5 },      // the shoulder
+        { x: -2, z: -16, r: 11, h: 4 },     // Flat Top
+        { x: 2, z: -40, r: 14, h: 9 },      // the summit
+        { x: -14, z: -2, r: 12, h: -5 },    // gully below the crag
+        { x: -32, z: -20, r: 13, h: 8 },    // the western crag
+        { x: -36, z: -6, r: 8, h: 5 },
+        { x: -24, z: -33, r: 9, h: 6 },
+        { x: 26, z: 10, r: 14, h: -7 },
+        { x: 24, z: -24, r: 14, h: -8 },
+        { x: -20, z: 34, r: 12, h: -4 },
+      ],
+      flatten: [
+        { x: 6, z: 48, r: 6 },
+        { x: 4, z: 24, r: 5 },
+        { x: 6, z: 5, r: 8 },
+        { x: -2, z: -16, r: 9 },
+        { x: 2, z: -39, r: 10 },
+        { x: -30, z: -20, r: 3 },
+        { x: -36, z: -8, r: 3 },
+        { x: -24, z: -32, r: 3 },
+      ],
+    },
+
+    briefing: [
+      "July 1999, the Mushkoh valley. Point 4875 is the last height the enemy holds over this valley, and the longest climb of the campaign — steeper than Tiger Hill, and the air thinner the higher you go.",
+      "The section is down to three: you, Kilo-2 and Kilo-3. Nothing is being carried up behind you. Your ammunition is what you take with you, plus whatever the column ahead left on the hill — make every round count. One fire mission is available (C).",
+      "Climb to the shoulder in the dark and take the outpost on it. At first light a sniper on the western crag will have the slope covered: find him, then get onto Flat Top, hold it, and take the summit.",
+    ],
+    note: "Your section and its route are fictional; the battle it is set in is not. The mission ends with a tribute to a soldier who fought here; he is not portrayed in the game.",
+
+    caches: [
+      {
+        x: 1, z: 13, rot: 0.3, ammo: 0.5, grenades: 1,
+        prompt: "Take the ammunition left here",
+        toast: "AMMUNITION — LEFT BY THE COLUMN AHEAD",
+        items: [
+          { id: "ammo_box", dx: 0, dz: 0, rot: 0.2 },
+          { id: "ammo_box", dx: 0.55, dz: 0.15, rot: -0.3 },
+          { id: "metal_jerrycan_green", dx: -0.7, dz: 0.2, rot: 0.6 },
+        ],
+      },
+      {
+        x: 3, z: -12, rot: -0.4, ammo: 0.6, grenades: 1, health: 40,
+        prompt: "Take the last ammunition and the field dressings",
+        toast: "AMMUNITION AND DRESSINGS",
+        items: [
+          { id: "wooden_military_crate", dx: 0, dz: 0, rot: 0 },
+          { id: "ammo_box", dx: 0.9, dz: 0.2, rot: 0.4 },
+        ],
+      },
+    ],
+
+    stories: [
+      {
+        x: 11, z: 20, rot: -0.5,
+        items: [
+          { id: "pot_enamel_01", dx: 0, dz: 0, rot: 0 },
+          { id: "can_rusted", dx: 0.6, dz: 0.3, rot: 1.2, tilt: 1.5 },
+          { id: "Lantern_01", dx: -0.5, dz: 0.2, rot: 0.4 },
+        ],
+        letter: {
+          dx: 0.1, dz: 0.8,
+          title: "A letter, half finished",
+          caption: "In pencil, on the back of a ration list.",
+          body: [
+            "Dear Papa — the doctor sahib says the cold here is worse than the bullets, and I think he is right. My feet have not been warm since we came up.",
+            "We are going up again tonight. Everyone is quiet the way they are before a match, you know, when nobody wants to say anything that might bring bad luck.",
+            "When this is over I want to sit on our roof with you and eat Ma's rajma and not climb anything for a year.",
+          ],
+        },
+      },
+      {
+        x: -6, z: -42, rot: 0.3,
+        items: [
+          { id: "wooden_military_crate", dx: 0, dz: 0, rot: 0.2 },
+          { id: "vintage_radio_transceiver", dx: 0.7, dz: 0.3, rot: -0.4 },
+        ],
+        letter: {
+          dx: 0.2, dz: 0.8, kind: "slate",
+          title: "Range cards",
+          caption: "Pinned under a stone beside a firing slit.",
+          body: [
+            "Sketches of the valley below, every fold of ground drawn and numbered, with the distance to each written beside it. The path up the shoulder is drawn in heavy pencil and gone over again and again.",
+          ],
+        },
+      },
+    ],
+
+    structures: [
+      { kind: "sandbagLine", x: 4, z: 22, w: 3.5, rot: 0.1 },
+      { kind: "bunker", x: 8, z: 3, w: 4, d: 2.4, h: 1.4 },
+      { kind: "sandbagLine", x: 3, z: 7, w: 5, rot: -0.2 },
+      { kind: "sandbagLine", x: -3, z: -12, w: 6, rot: 0.1 },
+      { kind: "sandbagLine", x: 2, z: -20, w: 5, rot: -0.15 },
+      { kind: "bunker", x: -4, z: -38.5, w: 4, d: 2.4, h: 1.6 },
+      { kind: "bunker", x: 7, z: -40.5, w: 4, d: 2.4, h: 1.6 },
+      { kind: "sandbagLine", x: 2, z: -33, w: 8, rot: 0 },
+    ],
+
+    objectives: [
+      {
+        type: "reach",
+        text: "Climb the lower slopes in the dark",
+        x: 4, z: 24, radius: 4,
+      },
+      {
+        type: "clear",
+        text: "Take the outpost on the shoulder",
+        x: 6, z: 4, radius: 11,
+        enemies: [
+          { type: "rifleman", x: 4, z: 2.5 },
+          { type: "rifleman", x: 10, z: 5 },
+          { type: "heavy", x: 7.5, z: 1 },
+          { type: "rifleman", x: 1, z: 0 },
+        ],
+        leash: 6,
+      },
+      {
+        type: "clear",
+        text: "First light — a sniper on the western crag has the section pinned. Find him.",
+        enemies: [
+          {
+            type: "sniper", x: -30, z: -20,
+            hides: [{ x: -30, z: -20 }, { x: -36, z: -8 }, { x: -24, z: -32 }],
+          },
+        ],
+        duel: {
+          barks: [
+            "Sniper! Everybody down — stay down!",
+            "He's on the crag to the west. I can't get a line on him from here — he's yours, sir.",
+            "Watch for the glint off his scope. When it stays lit, he's on you — get down.",
+          ],
+          done: "He's down. Good shooting, sir. Let's move.",
+        },
+      },
+      {
+        type: "reach",
+        text: "Climb to Flat Top",
+        x: -2, z: -16, radius: 5,
+      },
+      {
+        type: "survive",
+        text: "Hold Flat Top — they're counter-attacking",
+        spawns: [
+          { x: -16, z: -30 }, { x: 12, z: -32 }, { x: 0, z: -38 }, { x: -22, z: -16 }, { x: 18, z: -18 },
+        ],
+        waves: [
+          ["rifleman", "rifleman", "charger", "rifleman"],
+          ["rifleman", "charger", "heavy", "rifleman", "charger"],
+          ["rifleman", "marksman", "rifleman", "charger", "rifleman"],
+        ],
+      },
+      {
+        type: "clear",
+        text: "Take the summit of Point 4875",
+        x: 2, z: -39, radius: 13,
+        enemies: [
+          { type: "heavy", x: -4, z: -41 },
+          { type: "heavy", x: 7, z: -43 },
+          { type: "rifleman", x: -1, z: -34.5 },
+          { type: "rifleman", x: 5, z: -35 },
+          { type: "rifleman", x: -9, z: -40 },
+          { type: "marksman", x: 2, z: -47 },
+          { type: "charger", x: 3, z: -42 },
+        ],
+        leash: 6,
+      },
+    ],
+
+    debrief: [
+      "Point 4875 stands over the Mushkoh valley, west of Dras, and from it the enemy could watch the valley and the road beyond. Between 4 and 7 July 1999, 13 JAK Rifles fought to take it back.",
+      "On 4 July, Rifleman Sanjay Kumar volunteered to lead the column attacking Area Flat Top, a feature on the Point 4875 massif. Wounded, he charged an enemy post and kept fighting, and Flat Top was taken. He was awarded the Param Vir Chakra, and he survived.",
+      "The enemy counter-attacked. Captain Vikram Batra, who had been unwell and could have stayed back, volunteered to lead his company into the fight for the ridge. He was killed on 7 July 1999 while going to the aid of a wounded officer, and was awarded the Param Vir Chakra posthumously. Point 4875 now carries his name: Batra Top.",
+      "The heights above the Mushkoh valley were cleared, and the fighting in Kargil ended later that month. India marks 26 July as Kargil Vijay Diwas.",
+    ],
+
+    memorial: {
+      eyebrow: "IN MEMORY",
+      name: "Captain Vikram Batra",
+      award: "Param Vir Chakra (posthumous) · 13 JAK Rifles",
+      lines: [
+        "Born 9 September 1974 in Palampur, Himachal Pradesh. Killed in action on Point 4875 on 7 July 1999. He was twenty-four.",
+        "Before Point 4875 he led the capture of Point 5140 in the Dras sector. The peak where he fell is now called Batra Top.",
+        "He is not portrayed in this game. His name is here so that it is remembered.",
+      ],
+      foot: "And for everyone who did not come down from the heights",
+    },
   },
 ];
