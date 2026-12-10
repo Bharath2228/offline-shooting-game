@@ -370,9 +370,66 @@ const Audio_ = (() => {
     src.connect(lp).connect(g).connect(dry);
     src.start(t0);
   }
+  // supersonic crack of a round passing close, then a short airy whizz
+  function bulletCrack(intensity) {
+    const ac = ensure(); const t0 = ac.currentTime;
+    const crack = ac.createBufferSource();
+    crack.buffer = noiseBuffer(ac, 0.03);
+    const hp = ac.createBiquadFilter(); hp.type = "highpass"; hp.frequency.value = 2500;
+    const cg = ac.createGain();
+    cg.gain.setValueAtTime(0.35 * intensity, t0);
+    cg.gain.exponentialRampToValueAtTime(0.001, t0 + 0.025);
+    crack.connect(hp).connect(cg).connect(dry);
+    crack.start(t0);
+    const whiz = ac.createBufferSource();
+    whiz.buffer = noiseBuffer(ac, 0.2);
+    const bp = ac.createBiquadFilter(); bp.type = "bandpass"; bp.Q.value = 4;
+    bp.frequency.setValueAtTime(rand(2400, 3400), t0);
+    bp.frequency.exponentialRampToValueAtTime(rand(700, 1000), t0 + 0.18);
+    const wg = ac.createGain();
+    wg.gain.setValueAtTime(0.0001, t0);
+    wg.gain.exponentialRampToValueAtTime(0.12 * intensity, t0 + 0.04);
+    wg.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.19);
+    whiz.connect(bp).connect(wg).connect(dry);
+    whiz.start(t0);
+  }
+
+  // grenade blast: a hard transient, a long distorted low rumble, heavy outdoor echo;
+  // distance pulls the volume and the high end down
+  function explosion(distance) {
+    const ac = ensure(); const t0 = ac.currentTime;
+    const near = clamp(1 - distance / 90, 0.12, 1);
+    const crack = ac.createBufferSource();
+    crack.buffer = noiseBuffer(ac, 0.12);
+    const lp1 = ac.createBiquadFilter(); lp1.type = "lowpass"; lp1.frequency.value = 900 + 5000 * near;
+    const sh = ac.createWaveShaper(); sh.curve = gunDistortCurve;
+    const cg = ac.createGain();
+    cg.gain.setValueAtTime(1.1 * near, t0);
+    cg.gain.exponentialRampToValueAtTime(0.001, t0 + 0.12);
+    crack.connect(lp1).connect(sh).connect(cg).connect(dry);
+    cg.connect(reverbSend);
+    crack.start(t0);
+    const rumble = ac.createBufferSource();
+    rumble.buffer = noiseBuffer(ac, 1.6);
+    const lp2 = ac.createBiquadFilter(); lp2.type = "lowpass"; lp2.frequency.value = 160;
+    const sh2 = ac.createWaveShaper(); sh2.curve = thumpDistortCurve;
+    const rg = ac.createGain();
+    rg.gain.setValueAtTime(1.0 * near, t0);
+    rg.gain.exponentialRampToValueAtTime(0.001, t0 + 1.5);
+    rumble.connect(lp2).connect(sh2).connect(rg).connect(dry);
+    rg.connect(reverbSend);
+    rumble.start(t0);
+  }
+
+  function grenadePin() {
+    thud(6000, 0.018, 0.14);
+    setTimeout(() => thud(4200, 0.03, 0.1), 70);
+    setTimeout(() => thud(500, 0.05, 0.1), 160);
+  }
+
   return {
     ensure, gunshot, weaponFire, reloadSound, hitSound, emptySound, enemyDeathSound, pickupSound,
-    radioStinger, playerHurtSound, footstep, impactSound,
+    radioStinger, playerHurtSound, footstep, impactSound, bulletCrack, explosion, grenadePin, thud,
   };
 })();
 
@@ -484,6 +541,9 @@ scene.add(campLight);
 // muzzle flash light (single reusable light, toggled per shot)
 const muzzleLight = new THREE.PointLight(0xffdca0, 0, 8, 2);
 scene.add(muzzleLight);
+// explosion flash, likewise reused
+const blastLight = new THREE.PointLight(0xffb070, 0, 30, 2);
+scene.add(blastLight);
 
 //////////////////////// SKY / ENVIRONMENT DRESSING ////////////////////////
 let skyMesh, moon, halo, stars;
@@ -662,7 +722,22 @@ function addBlocker(x, z, w, d, h, rot = 0, sink = 0.3) {
   levelGroup.add(mesh);
   blockerMeshes.push(mesh);
   const c = Math.abs(Math.cos(rot)), s = Math.abs(Math.sin(rot));
-  obstacles.push({ x, z, hw: (w * c + d * s) / 2 + 0.15, hd: (w * s + d * c) / 2 + 0.15, mesh });
+  const obstacle = { x, z, hw: (w * c + d * s) / 2 + 0.15, hd: (w * s + d * c) / 2 + 0.15, top: y0 + h + sink, mesh };
+  obstacles.push(obstacle);
+  return { mesh, obstacle };
+}
+
+// Destructible cover: each wall keeps its collision proxy and the instance
+// slots of its bags/stones, so a destroyed wall can collapse into rubble.
+let covers = [];
+let sandbagIM = null, stoneIMs = [];
+function registerCover(kind, blocker, x0, z0, x1, z1, refs) {
+  const cover = {
+    kind, blocker, x0, z0, x1, z1, refs,
+    hp: kind === "sandbag" ? 320 : 480, destroyed: false,
+  };
+  blocker.mesh.userData.cover = cover;
+  covers.push(cover);
 }
 
 let sandbagInst = [], stoneInst = [], boulderInst = [];
@@ -679,6 +754,7 @@ function sandbagWall(x0, z0, x1, z1, layers) {
   const len = Math.hypot(x1 - x0, z1 - z0);
   const ang = Math.atan2(z1 - z0, x1 - x0);
   const n = Math.max(1, Math.round(len / 0.56));
+  const first = sandbagInst.length;
   for (let L = 0; L < layers; L++) {
     const off = (L % 2) * 0.5;
     for (let i = 0; i < n - (L % 2); i++) {
@@ -689,7 +765,10 @@ function sandbagWall(x0, z0, x1, z1, layers) {
       sandbagInst.push(instanceMatrix(x, y, z, lrand(-0.05, 0.05), -ang + lrand(-0.07, 0.07), lrand(-0.05, 0.05), 1, lrand(0.92, 1.08), 1));
     }
   }
-  addBlocker((x0 + x1) / 2, (z0 + z1) / 2, len, 0.42, 0.1 + layers * 0.185, -ang);
+  const blocker = addBlocker((x0 + x1) / 2, (z0 + z1) / 2, len, 0.42, 0.1 + layers * 0.185, -ang);
+  const refs = [];
+  for (let i = first; i < sandbagInst.length; i++) refs.push({ set: "sandbag", gi: 0, idx: i });
+  registerCover("sandbag", blocker, x0, z0, x1, z1, refs);
 }
 
 // dry-stone breastwork ("sangar") — how the heights above Kargil were fortified
@@ -698,6 +777,7 @@ function stoneWall(x0, z0, x1, z1, height, thick = 0.9) {
   const ang = Math.atan2(z1 - z0, x1 - x0);
   const ux = Math.cos(ang), uz = Math.sin(ang), vx = -uz, vz = ux;
   const rows = Math.max(1, Math.round(height / 0.26));
+  const refs = [];
   for (let r = 0; r < rows; r++) {
     const depthN = r < rows - 1 ? 2 : 1;
     for (let k = 0; k < depthN; k++) {
@@ -707,12 +787,15 @@ function stoneWall(x0, z0, x1, z1, height, thick = 0.9) {
         const z = z0 + uz * a + vz * across + lrand(-0.05, 0.05);
         const y = groundY(x, z) + 0.1 + r * 0.25;
         const sc = lrand(0.2, 0.3);
-        stoneInst[Math.floor(lrng() * stoneInst.length)].push(
+        const gi = Math.floor(lrng() * stoneInst.length);
+        refs.push({ set: "stone", gi, idx: stoneInst[gi].length });
+        stoneInst[gi].push(
           instanceMatrix(x, y, z, lrand(-0.2, 0.2), lrand(0, TAU), lrand(-0.2, 0.2), sc * lrand(0.9, 1.25), sc * lrand(0.85, 1.15), sc));
       }
     }
   }
-  addBlocker((x0 + x1) / 2, (z0 + z1) / 2, len, thick, height, -ang);
+  const blocker = addBlocker((x0 + x1) / 2, (z0 + z1) / 2, len, thick, height, -ang);
+  registerCover("stone", blocker, x0, z0, x1, z1, refs);
 }
 
 function addBoulder(x, z, targetSize) {
@@ -789,16 +872,17 @@ function buildScatteredCover(keepClear) {
 
 function flushInstances() {
   const add = (geo, mat, list) => {
-    if (!list.length) return;
+    if (!list.length) return null;
     const im = new THREE.InstancedMesh(geo, mat, list.length);
     list.forEach((m, i) => im.setMatrixAt(i, m));
     im.castShadow = true;
     im.receiveShadow = true;
     im.computeBoundingSphere();
     levelGroup.add(im);
+    return im;
   };
-  add(sandbagGeo, sandbagMat, sandbagInst);
-  stoneGeos.forEach((g, i) => add(g, stoneMat, stoneInst[i]));
+  sandbagIM = add(sandbagGeo, sandbagMat, sandbagInst);
+  stoneIMs = stoneGeos.map((g, i) => add(g, stoneMat, stoneInst[i]));
   boulderDefs.forEach((b, i) => add(b.geometry, b.material, boulderInst[i]));
 }
 
@@ -821,6 +905,7 @@ function clearLevel() {
   levelGroup.clear();
   obstacles = [];
   blockerMeshes = [];
+  covers = [];
 }
 
 const ENDLESS_TERRAIN = { flatten: [{ x: 0, z: 0, r: 12 }], snowLine: 22 };
@@ -878,13 +963,17 @@ function resolveCircleObstacles(pos, radius) {
 
 const _raycaster = new THREE.Raycaster();
 // nearest blocker along the ray: cover boxes (raycast) or the ground itself (heightfield march)
-function obstacleDistance(origin, dir, maxDist) {
+function obstacleHit(origin, dir, maxDist) {
   _raycaster.set(origin, dir);
   _raycaster.far = maxDist;
   const hits = _raycaster.intersectObjects(blockerMeshes, false);
   const box = hits.length ? hits[0].distance : Infinity;
   const ground = terrain ? terrain.rayHit(origin, dir, Math.min(maxDist, box)) : Infinity;
-  return Math.min(box, ground);
+  if (ground < box) return { dist: ground, cover: null };
+  return { dist: box, cover: hits.length ? hits[0].object.userData.cover || null : null };
+}
+function obstacleDistance(origin, dir, maxDist) {
+  return obstacleHit(origin, dir, maxDist).dist;
 }
 function hasLineOfSight(fromPos, toPos) {
   const dir = new THREE.Vector3().subVectors(toPos, fromPos);
@@ -1018,7 +1107,11 @@ const player = {
   alive: true, invuln: 0,
   crouching: false, bobPhase: 0, footstepT: 0,
   timeSinceDamage: 999,
+  stance: "stand", lean: 0, leanRoll: 0, ads: 0, supp: 0, grenades: 2,
+  swayT: 0, bipod: false, moving: false, eyeH: 1.7,
 };
+// where enemies actually see the player: the camera, so leaning/standing exposes you
+const playerHead = new THREE.Vector3();
 
 function initPlayer(start = { x: 0, z: 8, yaw: 0 }, loadout = [true, true, false, false]) {
   player.eyeH = player.eyeStand;
@@ -1028,6 +1121,9 @@ function initPlayer(start = { x: 0, z: 8, yaw: 0 }, loadout = [true, true, false
   player.health = player.maxHealth; player.stamina = player.maxStamina;
   player.alive = true; player.invuln = 0; player.crouching = false;
   player.timeSinceDamage = 999;
+  player.stance = "stand"; player.lean = 0; player.leanRoll = 0; player.ads = 0; player.supp = 0;
+  player.grenades = 2; player.bipod = false;
+  camera.position.set(0, 0, 0);
   player.recoilPitch = 0; player.recoilYaw = 0;
   player.weapons = WEAPONS.map(def => ({
     def, ammo: def.magSize, reserve: Math.floor(def.reserveMax * 0.6),
@@ -1040,9 +1136,10 @@ function initPlayer(start = { x: 0, z: 8, yaw: 0 }, loadout = [true, true, false
 function currentWeapon() { return player.weapons[player.weaponIndex]; }
 
 //////////////////////// INPUT ////////////////////////
-const Input = { keys: {}, mouseDown: false, locked: false, wheel: 0, dx: 0, dy: 0 };
+const Input = { keys: {}, pressed: {}, mouseDown: false, aiming: false, locked: false, wheel: 0, dx: 0, dy: 0 };
 window.addEventListener("keydown", e => {
   Input.keys[e.code] = true;
+  if (!e.repeat) Input.pressed[e.code] = true;
   if (["KeyR", "Digit1", "Digit2", "Digit3", "Digit4"].includes(e.code)) e.preventDefault();
 });
 window.addEventListener("keyup", e => { Input.keys[e.code] = false; });
@@ -1071,8 +1168,15 @@ document.addEventListener("mousemove", e => {
   Input.dx += mx;
   Input.dy += my;
 });
-viewport.addEventListener("mousedown", e => { if (e.button === 0 && Input.locked) Input.mouseDown = true; });
-window.addEventListener("mouseup", e => { if (e.button === 0) Input.mouseDown = false; });
+viewport.addEventListener("mousedown", e => {
+  if (!Input.locked) return;
+  if (e.button === 0) Input.mouseDown = true;
+  if (e.button === 2) Input.aiming = true;
+});
+window.addEventListener("mouseup", e => {
+  if (e.button === 0) Input.mouseDown = false;
+  if (e.button === 2) Input.aiming = false;
+});
 viewport.addEventListener("wheel", e => { Input.wheel += e.deltaY > 0 ? 1 : -1; }, { passive: true });
 viewport.addEventListener("contextmenu", e => e.preventDefault());
 
@@ -1098,7 +1202,7 @@ function spawnTracer(p1, p2, color) {
 }
 
 function spawnParticles(pos, n, opts = {}) {
-  const { speed = [1, 5], life = [0.3, 0.7], size = [0.08, 0.18], tex = sparkTex, gravity = -9, color = 0xffffff } = opts;
+  const { speed = [1, 5], life = [0.3, 0.7], size = [0.08, 0.18], tex = sparkTex, gravity = -9, color = 0xffffff, grow = 0, drag = 0, opacity = 1 } = opts;
   for (let i = 0; i < n; i++) {
     const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false, color });
     const spr = new THREE.Sprite(mat);
@@ -1110,7 +1214,7 @@ function spawnParticles(pos, n, opts = {}) {
     const sp = rand(speed[0], speed[1]);
     particles.push({
       spr, vx: Math.cos(a) * sp, vy: Math.sin(el_) * sp, vz: Math.sin(a) * sp,
-      life: rand(life[0], life[1]), maxLife: 0, gravity,
+      life: rand(life[0], life[1]), maxLife: 0, gravity, grow, drag, opacity, size: s,
     });
     particles[particles.length - 1].maxLife = particles[particles.length - 1].life;
   }
@@ -1153,12 +1257,17 @@ function updateEffects(dt) {
   for (let i = particles.length - 1; i >= 0; i--) {
     const p = particles[i];
     p.vy += p.gravity * dt;
+    if (p.drag) { const k = Math.exp(-p.drag * dt); p.vx *= k; p.vy *= k; p.vz *= k; }
     p.spr.position.x += p.vx * dt;
     p.spr.position.y += p.vy * dt;
     p.spr.position.z += p.vz * dt;
     p.life -= dt;
-    p.spr.material.opacity = clamp(p.life / p.maxLife, 0, 1);
-    if (p.spr.position.y < groundY(p.spr.position.x, p.spr.position.z) || p.life <= 0) { scene.remove(p.spr); particles.splice(i, 1); }
+    const f = clamp(p.life / p.maxLife, 0, 1);
+    p.spr.material.opacity = p.opacity * (p.grow ? Math.min(1, f * 2.2) : f);
+    if (p.grow) { const sc = p.size * (1 + (1 - f) * p.grow); p.spr.scale.set(sc, sc, 1); }
+    if ((!p.grow && p.spr.position.y < groundY(p.spr.position.x, p.spr.position.z)) || p.life <= 0) {
+      scene.remove(p.spr); p.spr.material.dispose(); particles.splice(i, 1);
+    }
   }
   for (let i = casings.length - 1; i >= 0; i--) {
     const c = casings[i];
@@ -1175,6 +1284,7 @@ function updateEffects(dt) {
   }
   muzzleFlashTimer = Math.max(0, muzzleFlashTimer - dt);
   muzzleLight.intensity = muzzleFlashTimer > 0 ? (muzzleFlashTimer / 0.05) * 4.5 : 0;
+  blastLight.intensity *= Math.exp(-dt * 9);
 }
 
 //////////////////////// FIRING ////////////////////////
@@ -1194,8 +1304,9 @@ function fire(w, dt) {
   w.lastFire = now;
   w.ammo--;
 
-  const spread = clamp(def.spreadBase + w.heat, def.spreadBase, def.spreadMax);
-  w.heat = clamp(w.heat + def.spreadPerShot, 0, def.spreadMax - def.spreadBase);
+  const mods = aimModifiers(def);
+  const spread = clamp(def.spreadBase + w.heat, def.spreadBase, def.spreadMax) * mods.spread;
+  w.heat = clamp(w.heat + def.spreadPerShot * mods.recoil, 0, def.spreadMax - def.spreadBase);
 
   Audio_.weaponFire(def.id, { vol: def.fireVol, thump: def.sound });
 
@@ -1215,7 +1326,8 @@ function fire(w, dt) {
       .addScaledVector(upv, rand(-spread, spread))
       .normalize();
 
-    const obsDist = obstacleDistance(_origin, _dir, def.range);
+    const obs = obstacleHit(_origin, _dir, def.range);
+    const obsDist = obs.dist;
 
     // find enemy hits sorted by distance
     const hits = [];
@@ -1243,6 +1355,7 @@ function fire(w, dt) {
 
     const endPoint = new THREE.Vector3().copy(_origin).addScaledVector(_dir, endDist);
     spawnTracer(_origin, endPoint, def.tracerColor);
+    if (!didHitEnemy && obs.cover) damageCover(obs.cover, def.damage * 0.12);
     if (!didHitEnemy && obsDist < def.range) {
       spawnParticles(endPoint, 4, { speed: [1, 3], life: [0.15, 0.3], size: [0.05, 0.1], color: 0x999999 });
       Audio_.impactSound(Math.random() < 0.3 ? "metal" : "dirt");
@@ -1254,8 +1367,8 @@ function fire(w, dt) {
   muzzleFlashTimer = 0.05;
   muzzleLight.position.copy(_origin).addScaledVector(_fwd, 0.4);
 
-  player.recoilPitch += def.recoilKick;
-  player.recoilYaw += rand(-def.recoilKick * 0.3, def.recoilKick * 0.3);
+  player.recoilPitch += def.recoilKick * mods.recoil;
+  player.recoilYaw += rand(-def.recoilKick * 0.3, def.recoilKick * 0.3) * mods.recoil;
   screenShake = Math.min(screenShake + def.recoilKick * 20, 1.2);
 
   gunGroup.position.z += 0.06;
@@ -1281,16 +1394,183 @@ function switchWeapon(idx) {
   player.weaponIndex = idx;
 }
 
+//////////////////////// STANCE / AIM MODIFIERS ////////////////////////
+const STANCE = {
+  stand:  { eye: 1.7,  speed: 1,    spread: 1,    recoil: 1,    sway: 1,    hitR: 0.5 },
+  crouch: { eye: 1.15, speed: 0.5,  spread: 0.75, recoil: 0.8,  sway: 0.65, hitR: 0.42 },
+  prone:  { eye: 0.5,  speed: 0.22, spread: 0.5,  recoil: 0.6,  sway: 0.35, hitR: 0.3 },
+};
+
+function aimModifiers(def) {
+  const st = STANCE[player.stance];
+  const bipod = player.bipod ? 0.4 : 1;
+  const ads = lerp(1, def.pellets ? 0.8 : 0.4, player.ads);
+  return {
+    spread: st.spread * (player.moving ? 1.35 : 1) * ads * bipod * (1 + player.supp * 1.2),
+    recoil: st.recoil * (player.bipod ? 0.35 : 1) * lerp(1, 0.75, player.ads),
+  };
+}
+
+//////////////////////// DESTRUCTIBLE COVER ////////////////////////
+function damageCover(c, dmg) {
+  if (c.destroyed) return;
+  c.hp -= dmg;
+  if (c.hp <= 0) destroyCover(c);
+}
+
+const _cm = new THREE.Matrix4(), _cp = new THREE.Vector3(), _cq = new THREE.Quaternion(), _cs = new THREE.Vector3();
+function destroyCover(c) {
+  c.destroyed = true;
+  levelGroup.remove(c.blocker.mesh);
+  c.blocker.mesh.geometry.dispose();
+  blockerMeshes = blockerMeshes.filter(m => m !== c.blocker.mesh);
+  obstacles = obstacles.filter(o => o !== c.blocker.obstacle);
+
+  // the bags/stones tumble into a low spill of rubble where the wall stood
+  const touched = new Set();
+  for (const r of c.refs) {
+    const im = r.set === "sandbag" ? sandbagIM : stoneIMs[r.gi];
+    if (!im) continue;
+    im.getMatrixAt(r.idx, _cm);
+    _cm.decompose(_cp, _cq, _cs);
+    _cp.x += rand(-0.7, 0.7);
+    _cp.z += rand(-0.7, 0.7);
+    _cp.y = groundY(_cp.x, _cp.z) + rand(0.02, 0.12);
+    _cq.setFromEuler(new THREE.Euler(rand(-0.7, 0.7), rand(0, TAU), rand(-0.7, 0.7)));
+    im.setMatrixAt(r.idx, _cm.compose(_cp, _cq, _cs));
+    touched.add(im);
+  }
+  touched.forEach(im => { im.instanceMatrix.needsUpdate = true; im.computeBoundingSphere(); });
+
+  const mx = (c.x0 + c.x1) / 2, mz = (c.z0 + c.z1) / 2;
+  const at = new THREE.Vector3(mx, groundY(mx, mz) + 0.6, mz);
+  spawnParticles(at, 14, { speed: [0.5, 2], life: [1.6, 2.6], size: [0.6, 1.1], tex: smokeTex, gravity: 0.4, grow: 2.2, drag: 1.5, color: 0xb0a594, opacity: 0.5 });
+  Audio_.thud(220, 0.25, 0.3);
+}
+
+// shortest distance from a point to a cover's wall segment (2D)
+function coverDistance(c, x, z) {
+  const dx = c.x1 - c.x0, dz = c.z1 - c.z0;
+  const t = clamp(((x - c.x0) * dx + (z - c.z0) * dz) / (dx * dx + dz * dz || 1), 0, 1);
+  return Math.hypot(x - (c.x0 + dx * t), z - (c.z0 + dz * t));
+}
+
+//////////////////////// GRENADES ////////////////////////
+const GRENADE_FUSE = 3.2, GRENADE_RADIUS = 8, GRENADE_MAX = 4;
+const grenadeGeo = new THREE.SphereGeometry(0.055, 10, 8);
+grenadeGeo.scale(1, 1.25, 1);
+const grenadeMat = new THREE.MeshStandardMaterial({ color: 0x3b4230, roughness: 0.7, metalness: 0.2 });
+const smokeTex = makeSoftDotTexture("rgba(255,255,255,0.85)");
+let grenades = [];
+let grenadeCooldown = 0;
+
+function throwGrenade() {
+  if (player.grenades <= 0 || grenadeCooldown > 0) return;
+  player.grenades--;
+  grenadeCooldown = 0.9;
+  const origin = new THREE.Vector3(), dir = new THREE.Vector3();
+  camera.getWorldPosition(origin);
+  camera.getWorldDirection(dir);
+  const mesh = new THREE.Mesh(grenadeGeo, grenadeMat);
+  mesh.castShadow = true;
+  mesh.position.copy(origin).addScaledVector(dir, 0.45).y -= 0.12;
+  scene.add(mesh);
+  const vel = dir.clone().multiplyScalar(15).add(new THREE.Vector3(0, 3.2, 0));
+  grenades.push({ mesh, vel, fuse: GRENADE_FUSE, spin: new THREE.Vector3(rand(-9, 9), rand(-9, 9), rand(-9, 9)) });
+  Audio_.grenadePin();
+}
+
+function updateGrenades(dt) {
+  grenadeCooldown = Math.max(0, grenadeCooldown - dt);
+  for (let i = grenades.length - 1; i >= 0; i--) {
+    const g = grenades[i];
+    const p = g.mesh.position;
+    const px = p.x, pz = p.z;
+    g.vel.y -= 9.8 * dt;
+    p.addScaledVector(g.vel, dt);
+    // bounce off cover (approximate: blocked horizontally if below the wall top)
+    for (const o of obstacles) {
+      if (Math.abs(p.x - o.x) < o.hw && Math.abs(p.z - o.z) < o.hd && p.y < o.top) {
+        p.x = px; p.z = pz;
+        g.vel.x *= -0.35; g.vel.z *= -0.35;
+        break;
+      }
+    }
+    const floor = groundY(p.x, p.z) + 0.06;
+    if (p.y < floor) {
+      p.y = floor;
+      if (g.vel.y < -1.2) Audio_.thud(700, 0.04, clamp(-g.vel.y * 0.02, 0.02, 0.1));
+      g.vel.y = -g.vel.y * 0.32;
+      g.vel.x *= 0.62; g.vel.z *= 0.62;
+      g.spin.multiplyScalar(0.6);
+    }
+    p.x = clamp(p.x, -ARENA_HALF + 1, ARENA_HALF - 1);
+    p.z = clamp(p.z, -ARENA_HALF + 1, ARENA_HALF - 1);
+    g.mesh.rotation.x += g.spin.x * dt; g.mesh.rotation.y += g.spin.y * dt; g.mesh.rotation.z += g.spin.z * dt;
+    g.fuse -= dt;
+    if (g.fuse <= 0) {
+      scene.remove(g.mesh);
+      grenades.splice(i, 1);
+      explode(p.clone());
+    }
+  }
+}
+
+function blastFactor(center, target, dist) {
+  // cover between the blast and the target soaks most of it
+  const dir = new THREE.Vector3().subVectors(target, center).normalize();
+  return obstacleDistance(center, dir, dist) < dist - 0.4 ? 0.22 : 1;
+}
+
+function explode(pos) {
+  const R = GRENADE_RADIUS;
+  const center = pos.clone(); center.y += 0.3;
+
+  blastLight.position.copy(center).y += 1;
+  blastLight.intensity = 60;
+  spawnParticles(center, 26, { speed: [3, 11], life: [0.5, 1.1], size: [0.06, 0.16], tex: sparkTex, gravity: -14, color: 0x5a4a38 });
+  spawnParticles(center, 12, { speed: [4, 14], life: [0.15, 0.35], size: [0.08, 0.2], tex: sparkTex, gravity: -4, color: 0xffd090 });
+  spawnParticles(center, 16, { speed: [0.6, 2.6], life: [2.2, 3.6], size: [1.1, 1.8], tex: smokeTex, gravity: 0.6, grow: 2.5, drag: 1.4, color: 0x8f877c, opacity: 0.6 });
+  const crater = new THREE.Mesh(new THREE.CircleGeometry(rand(1.2, 1.6), 14).rotateX(-Math.PI / 2),
+    new THREE.MeshBasicMaterial({ color: 0x1b1712, transparent: true, opacity: 0.55, depthWrite: false }));
+  crater.position.set(pos.x, groundY(pos.x, pos.z) + 0.05, pos.z);
+  scene.add(crater);
+  decals.push(crater);
+
+  for (const e of enemies) {
+    if (!e.alive) continue;
+    const tgt = new THREE.Vector3(e.group.position.x, e.group.position.y + e.type.height * 0.5, e.group.position.z);
+    const d = center.distanceTo(tgt);
+    if (d < R) damageEnemy(e, 210 * Math.pow(1 - d / R, 1.2) * blastFactor(center, tgt, d));
+  }
+
+  const chest = playerHead.clone(); chest.y -= 0.5;
+  const pd = center.distanceTo(chest);
+  if (pd < R) damagePlayer(150 * Math.pow(1 - pd / R, 1.3) * blastFactor(center, chest, pd));
+  if (pd < R * 2.5) {
+    screenShake = Math.min(screenShake + (1 - pd / (R * 2.5)) * 1.6, 2.2);
+    player.supp = Math.min(1, player.supp + (1 - pd / (R * 2.5)) * 0.8);
+  }
+
+  for (const c of covers) {
+    if (c.destroyed) continue;
+    const d = coverDistance(c, pos.x, pos.z);
+    if (d < 4.5) damageCover(c, 380 * (1 - d / 4.5));
+  }
+
+  Audio_.explosion(pd);
+}
+
 //////////////////////// ENEMIES ////////////////////////
 // hard floor on how close ANY enemy is ever allowed to get to the player —
 // keeps the player able to see and aim at everything, including chargers.
 const MIN_ENGAGE_DIST = 5;
 
 const ENEMY_TYPES = {
-  rifleman: { height: 1.75, radius: 0.42, hp: 42, speed: 2.8, color: 0x6e6248, dmg: 5, fireRate: 1150, range: 38, accuracy: 0.14, score: 10 },
+  rifleman: { height: 1.75, radius: 0.42, hp: 42, speed: 2.8, color: 0x6e6248, dmg: 14, fireRate: 1050, range: 40, accuracy: 0.034, score: 10 },
   charger: { height: 1.7, radius: 0.4, hp: 26, speed: 5.0, color: 0x7a4a24, dmg: 13, fireRate: 1300, melee: true, score: 15 },
-  heavy: { height: 2.05, radius: 0.62, hp: 160, speed: 1.75, color: 0x45201f, dmg: 11, fireRate: 1550, range: 34, accuracy: 0.2, score: 35 },
-  marksman: { height: 1.72, radius: 0.4, hp: 36, speed: 2.0, color: 0x3c3448, dmg: 22, fireRate: 2700, range: 78, accuracy: 0.04, telegraph: true, score: 25 },
+  heavy: { height: 2.05, radius: 0.62, hp: 160, speed: 1.75, color: 0x45201f, dmg: 18, fireRate: 320, range: 34, accuracy: 0.05, score: 35 },
+  marksman: { height: 1.72, radius: 0.4, hp: 36, speed: 2.0, color: 0x3c3448, dmg: 48, fireRate: 3200, range: 80, accuracy: 0.007, telegraph: true, score: 25 },
 };
 
 let enemies = [];
@@ -1435,20 +1715,35 @@ function damagePlayer(dmg) {
   }
 }
 
-const _enemyDir = new THREE.Vector3();
+const _enemyDir = new THREE.Vector3(), _er = new THREE.Vector3(), _eu = new THREE.Vector3();
+// A real ballistic miss model: the shot leaves with angular error, hits only if it
+// passes within the player's (stance-dependent) body radius, and anything passing
+// close cracks overhead and suppresses.
 function shootAtPlayer(e, t) {
   const from = new THREE.Vector3(e.group.position.x, e.group.position.y + e.type.height * 0.75, e.group.position.z);
-  // aim at the chest, not the eyes
-  const to = new THREE.Vector3(yawObject.position.x, yawObject.position.y - 0.35, yawObject.position.z);
-  _enemyDir.subVectors(to, from).normalize();
-  _enemyDir.x += rand(-t.accuracy, t.accuracy);
-  _enemyDir.z += rand(-t.accuracy, t.accuracy);
-  _enemyDir.normalize();
-  const dist = from.distanceTo(to);
-  const obs = obstacleDistance(from, _enemyDir, dist - 0.2);
-  spawnTracer(from, new THREE.Vector3().copy(from).addScaledVector(_enemyDir, Math.min(dist, obs)), e.typeName === "marksman" ? 0xd08aff : 0xff8a6a);
-  if (obs > dist - 0.3) {
+  const target = playerHead.clone();
+  target.y -= player.stance === "prone" ? 0.15 : 0.35;
+  _enemyDir.subVectors(target, from).normalize();
+  _er.crossVectors(_enemyDir, _up).normalize();
+  _eu.crossVectors(_er, _enemyDir).normalize();
+  const acc = t.accuracy * (player.moving ? 1.25 : 1);
+  _enemyDir.addScaledVector(_er, rand(-acc, acc)).addScaledVector(_eu, rand(-acc, acc)).normalize();
+
+  const along = new THREE.Vector3().subVectors(target, from).dot(_enemyDir);
+  const closest = from.clone().addScaledVector(_enemyDir, along);
+  const miss = closest.distanceTo(target);
+  const obs = obstacleDistance(from, _enemyDir, along + 20);
+  const reaches = obs >= along - 0.25;
+
+  const end = from.clone().addScaledVector(_enemyDir, Math.min(obs, along + 20));
+  spawnTracer(from, end, e.typeName === "marksman" ? 0xd08aff : 0xff9a6a);
+  if (reaches && miss < STANCE[player.stance].hitR) {
     damagePlayer(t.dmg);
+    player.supp = Math.min(1, player.supp + 0.35);
+  } else if (miss < 3.2 && obs >= along - 1.5) {
+    const k = 1 - miss / 3.2;
+    player.supp = Math.min(1, player.supp + 0.28 * k);
+    Audio_.bulletCrack(0.5 + k * 0.6);
   }
   Audio_.weaponFire("enemyRifle", { vol: 0.55, thump: { freq: 140, decay: 0.1, vol: 0.18, punch: 0.8 } });
 }
@@ -1465,7 +1760,7 @@ function updateEnemies(dt) {
     e.group.rotation.y = angle;
 
     const eyePos = new THREE.Vector3(e.group.position.x, e.group.position.y + t.height * 0.75, e.group.position.z);
-    const playerEye = yawObject.position.clone();
+    const playerEye = playerHead.clone();
     const hasLOS = hasLineOfSight(eyePos, playerEye);
 
     if (t.melee) {
@@ -1608,6 +1903,7 @@ function updatePickups(dt) {
         player.health = clamp(player.health + 35, 0, player.maxHealth);
       } else {
         player.weapons.forEach(ww => { ww.reserve = Math.min(ww.def.reserveMax, ww.reserve + Math.floor(ww.def.magSize * 0.9)); });
+        player.grenades = Math.min(GRENADE_MAX, player.grenades + 1);
       }
       Audio_.pickupSound();
       scene.remove(p.mesh);
@@ -1790,6 +2086,7 @@ function saveCheckpoint() {
     weapons: player.weapons.map(w => ({ ammo: w.ammo, reserve: w.reserve })),
     unlocked: [...player.unlocked],
     weaponIndex: player.weaponIndex,
+    grenades: player.grenades,
     stats: { ...stats },
     score, kills,
   };
@@ -1803,6 +2100,7 @@ function restoreCheckpoint() {
   player.health = c.health;
   player.weapons.forEach((w, i) => { w.ammo = c.weapons[i].ammo; w.reserve = c.weapons[i].reserve; });
   player.weaponIndex = c.weaponIndex;
+  player.grenades = Math.max(1, c.grenades);
   // time, shots, damage and deaths stay cumulative across retries; kills roll
   // back because the checkpoint's enemies respawn
   stats.kills = c.stats.kills;
@@ -1996,8 +2294,13 @@ function updateHUD() {
   const intensity = Math.max(vignetteFlash * 140, lowHp > 0.6 ? (lowHp - 0.6) * 300 : 0);
   el("vignette").style.boxShadow = `inset 0 0 ${120 + intensity}px ${30 + intensity * 0.3}px rgba(180,0,0,${clamp(intensity / 140, 0, 0.55)})`;
 
+  el("hudStance").textContent = player.bipod ? "PRONE · BIPOD" : { stand: "STANDING", crouch: "CROUCHED", prone: "PRONE" }[player.stance];
+  el("hudGrenades").textContent = "GRENADES " + player.grenades;
+  el("suppression").style.opacity = clamp(player.supp * 1.1, 0, 0.9).toFixed(3);
+
   const ch = el("crosshair");
-  const spreadPx = 20 + (w.heat / w.def.spreadMax) * 40;
+  ch.style.opacity = (1 - player.ads).toFixed(3);
+  const spreadPx = (20 + (w.heat / w.def.spreadMax) * 40) * (0.6 + 0.4 * (aimModifiers(w.def).spread));
   ch.querySelector(".ch-top").style.top = -(spreadPx + 8) + "px";
   ch.querySelector(".ch-bottom").style.top = spreadPx + "px";
   ch.querySelector(".ch-left").style.left = -(spreadPx + 8) + "px";
@@ -2029,6 +2332,8 @@ function saveBest() {
 }
 
 function clearSceneDynamics() {
+  grenades.forEach(g => scene.remove(g.mesh)); grenades = [];
+  blastLight.intensity = 0;
   enemies.forEach(e => { scene.remove(e.group); if (e.laser) scene.remove(e.laser); });
   enemies = [];
   pickups.forEach(p => scene.remove(p.mesh));
@@ -2231,22 +2536,39 @@ loadBest();
 
 //////////////////////// PLAYER UPDATE ////////////////////////
 const MOUSE_SENS = 0.0022;
+const HIP_POS = new THREE.Vector3(0.28, -0.26, -0.55);
+const ADS_POS = new THREE.Vector3(0, -0.075, -0.4);
+const _leanProbe = new THREE.Vector3();
+
+// how far the player can lean before the camera would poke into cover
+function leanClearance(side) {
+  const rx = Math.cos(player.yaw), rz = -Math.sin(player.yaw);
+  for (const reach of [0.55, 0.4, 0.25]) {
+    _leanProbe.set(yawObject.position.x + rx * reach * side, 0, yawObject.position.z + rz * reach * side);
+    const blocked = obstacles.some(o =>
+      Math.abs(_leanProbe.x - o.x) < o.hw - 0.05 && Math.abs(_leanProbe.z - o.z) < o.hd - 0.05 && yawObject.position.y < o.top + 0.2);
+    if (!blocked) return reach / 0.55;
+  }
+  return 0;
+}
+
 function updatePlayer(dt) {
   if (!player.alive) return;
+  const P = Input.pressed;
+  const w = currentWeapon();
 
+  // look (slower while aiming down sights)
   if (Input.locked) {
-    player.yaw -= Input.dx * MOUSE_SENS;
-    player.pitch -= Input.dy * MOUSE_SENS;
+    const sens = MOUSE_SENS * (1 - player.ads * 0.45);
+    player.yaw -= Input.dx * sens;
+    player.pitch -= Input.dy * sens;
     player.pitch = clamp(player.pitch, -1.45, 1.45);
   }
   Input.dx = 0; Input.dy = 0;
-
   player.recoilPitch = lerp(player.recoilPitch, 0, Math.min(1, dt * 10));
   player.recoilYaw = lerp(player.recoilYaw, 0, Math.min(1, dt * 10));
 
-  yawObject.rotation.y = player.yaw + player.recoilYaw;
-  pitchObject.rotation.x = player.pitch + player.recoilPitch;
-
+  // movement intent
   let mvx = 0, mvz = 0;
   if (Input.keys["KeyW"]) mvz -= 1;
   if (Input.keys["KeyS"]) mvz += 1;
@@ -2254,39 +2576,44 @@ function updatePlayer(dt) {
   if (Input.keys["KeyD"]) mvx += 1;
   const moving = mvx !== 0 || mvz !== 0;
   if (moving) { const m = Math.hypot(mvx, mvz); mvx /= m; mvz /= m; }
+  player.moving = moving;
 
-  player.crouching = Input.keys["ControlLeft"] || Input.keys["ControlRight"];
-  const wantSprint = (Input.keys["ShiftLeft"] || Input.keys["ShiftRight"]) && !player.crouching;
-  const sprinting = wantSprint && moving && player.stamina > 2 && !Input.mouseDown;
-  const speedMul = player.crouching ? player.crouchMul : (sprinting ? player.sprintMul : 1);
-  const speed = player.speedWalk * speedMul;
+  // stance: Z toggles prone, Ctrl held crouches, sprinting stands you up
+  const wantSprintKey = Input.keys["ShiftLeft"] || Input.keys["ShiftRight"];
+  if (P.KeyZ) player.stance = player.stance === "prone" ? "stand" : "prone";
+  if (player.stance === "prone" && wantSprintKey && moving) player.stance = "stand";
+  if (player.stance !== "prone") player.stance = (Input.keys["ControlLeft"] || Input.keys["ControlRight"]) ? "crouch" : "stand";
+  player.crouching = player.stance !== "stand";
+  const st = STANCE[player.stance];
 
+  const sprinting = wantSprintKey && moving && player.stance === "stand" && player.stamina > 2 && !Input.mouseDown && !Input.aiming;
+  player.ads = lerp(player.ads, Input.aiming && !sprinting && !w.reloading ? 1 : 0, Math.min(1, dt * 11));
+  player.bipod = player.stance === "prone" && !moving && w.def.id === "insas";
+
+  const speed = player.speedWalk * st.speed * (sprinting ? player.sprintMul : 1) * (1 - player.ads * 0.35);
   const forward = new THREE.Vector3(Math.sin(player.yaw), 0, Math.cos(player.yaw));
   const right = new THREE.Vector3(Math.sin(player.yaw + Math.PI / 2), 0, Math.cos(player.yaw + Math.PI / 2));
   const move = new THREE.Vector3();
   move.addScaledVector(forward, -mvz).addScaledVector(right, mvx);
-  if (move.lengthSq() > 0) move.normalize();
 
-  // climbing costs speed; near-vertical faces can't be walked up at all
+  // climbing costs speed and breath; near-vertical faces can't be walked up at all
+  let grade = 0;
   if (move.lengthSq() > 0) {
+    move.normalize();
     const px = yawObject.position.x, pz = yawObject.position.z;
     const probe = 0.6;
-    const grade = (groundY(px + move.x * probe, pz + move.z * probe) - groundY(px, pz)) / probe;
+    grade = (groundY(px + move.x * probe, pz + move.z * probe) - groundY(px, pz)) / probe;
     const climb = grade > 0.95 ? 0 : clamp(1 - Math.max(0, grade) * 0.55, 0.4, 1);
     yawObject.position.x += move.x * speed * climb * dt;
     yawObject.position.z += move.z * speed * climb * dt;
   }
   resolveCircleObstacles(yawObject.position, player.radius);
-  // also collide against enemies — without this the player can walk straight
-  // through/into an enemy's position, forcing a point-blank overlap that no
-  // amount of enemy-side push-back can prevent (they'd just get shoved back
-  // out next frame, but for now the player's camera is literally inside them).
+  // also collide against enemies — keeps the hard stand-off distance from the player's side too
   for (const e of enemies) {
     if (!e.alive) continue;
-    const minD = MIN_ENGAGE_DIST;
     const pd = dist2D(yawObject.position.x, yawObject.position.z, e.group.position.x, e.group.position.z);
-    if (pd < minD && pd > 0.001) {
-      const push = minD - pd;
+    if (pd < MIN_ENGAGE_DIST && pd > 0.001) {
+      const push = MIN_ENGAGE_DIST - pd;
       yawObject.position.x += ((yawObject.position.x - e.group.position.x) / pd) * push;
       yawObject.position.z += ((yawObject.position.z - e.group.position.z) / pd) * push;
     }
@@ -2294,24 +2621,51 @@ function updatePlayer(dt) {
   yawObject.position.x = clamp(yawObject.position.x, -ARENA_HALF + 1, ARENA_HALF - 1);
   yawObject.position.z = clamp(yawObject.position.z, -ARENA_HALF + 1, ARENA_HALF - 1);
 
-  const targetEye = player.crouching ? player.eyeCrouch : player.eyeStand;
-  player.eyeH = lerp(player.eyeH, targetEye, Math.min(1, dt * 10));
+  player.eyeH = lerp(player.eyeH, st.eye, Math.min(1, dt * 7));
   yawObject.position.y = groundY(yawObject.position.x, yawObject.position.z) + player.eyeH;
 
-  if (sprinting) player.stamina = clamp(player.stamina - 28 * dt, 0, 100);
-  else player.stamina = clamp(player.stamina + (moving ? 10 : 20) * dt, 0, 100);
+  // stamina: sprinting and climbing drain it, thin air makes it slow to come back
+  const uphill = moving ? Math.max(0, grade) : 0;
+  if (sprinting) player.stamina -= (28 + uphill * 30) * dt;
+  else if (uphill > 0.12) player.stamina -= uphill * 14 * dt;
+  else player.stamina += (moving ? 7 : 16) * (player.stance === "stand" ? 1 : 1.3) * dt;
+  player.stamina = clamp(player.stamina, 0, 100);
 
-  // footstep + view bob
-  if (moving && !player.crouching) {
-    player.bobPhase += dt * (sprinting ? 11 : 7);
-    camera.position.y = Math.sin(player.bobPhase) * 0.035;
-    camera.position.x = Math.cos(player.bobPhase * 0.5) * 0.02;
+  // lean (Q/E), limited by nearby cover
+  let wantLean = (Input.keys["KeyE"] ? 1 : 0) - (Input.keys["KeyQ"] ? 1 : 0);
+  if (sprinting) wantLean = 0;
+  const leanTarget = wantLean === 0 ? 0 : wantLean * leanClearance(wantLean);
+  player.lean = lerp(player.lean, leanTarget, Math.min(1, dt * 9));
+
+  // weapon sway: stance, bipod, aiming, fatigue and incoming fire
+  player.swayT += dt;
+  const amp = 0.0035 * st.sway * (player.bipod ? 0.15 : 1) * (1 - player.ads * 0.4)
+    + (1 - player.stamina / 100) * 0.011 + player.supp * 0.02;
+  const t = player.swayT;
+  const swayYaw = (Math.sin(t * 1.13) + 0.4 * Math.sin(t * 2.71 + 1.3)) * amp;
+  const swayPitch = (Math.sin(t * 1.61 + 0.7) * 0.8 + 0.3 * Math.sin(t * 3.3)) * amp;
+  yawObject.rotation.y = player.yaw + player.recoilYaw + swayYaw;
+  pitchObject.rotation.x = player.pitch + player.recoilPitch + swayPitch;
+
+  // view bob + lean offset
+  let bobX = 0, bobY = 0;
+  if (moving) {
+    player.bobPhase += dt * (sprinting ? 11 : 7) * (player.stance === "prone" ? 0.5 : 1);
+    const k = (1 - player.ads * 0.8) * (player.stance === "stand" ? 1 : 0.6);
+    bobY = Math.sin(player.bobPhase) * 0.035 * k;
+    bobX = Math.cos(player.bobPhase * 0.5) * 0.02 * k;
     player.footstepT -= dt;
-    if (player.footstepT <= 0) { Audio_.footstep(); player.footstepT = sprinting ? 0.28 : 0.42; }
-  } else {
-    camera.position.y = lerp(camera.position.y, 0, Math.min(1, dt * 8));
-    camera.position.x = lerp(camera.position.x, 0, Math.min(1, dt * 8));
+    if (player.footstepT <= 0) { Audio_.footstep(); player.footstepT = sprinting ? 0.28 : (player.stance === "stand" ? 0.42 : 0.6); }
   }
+  camera.position.x = lerp(camera.position.x, bobX + player.lean * 0.55, Math.min(1, dt * 12));
+  camera.position.y = lerp(camera.position.y, bobY - Math.abs(player.lean) * 0.08, Math.min(1, dt * 12));
+  player.leanRoll = -player.lean * 0.14;
+
+  // field of view narrows when aiming down sights
+  const fov = 75 - player.ads * (w.def.pellets ? 10 : 24);
+  if (Math.abs(camera.fov - fov) > 0.01) { camera.fov = fov; camera.updateProjectionMatrix(); }
+
+  if (P.KeyG) throwGrenade();
 
   if (Input.keys["Digit1"]) switchWeapon(0);
   if (Input.keys["Digit2"]) switchWeapon(1);
@@ -2329,34 +2683,44 @@ function updatePlayer(dt) {
   }
   if (Input.keys["KeyR"]) tryReload();
 
-  const w = currentWeapon();
-  if (w.reloading) {
-    w.reloadT += dt * 1000;
-    if (w.reloadT >= w.def.reloadTime) {
-      const need = w.def.magSize - w.ammo;
-      const take = Math.min(need, w.reserve);
-      w.ammo += take; w.reserve -= take;
-      w.reloading = false; w.reloadT = 0;
+  const cw = currentWeapon();
+  if (cw.reloading) {
+    cw.reloadT += dt * 1000;
+    if (cw.reloadT >= cw.def.reloadTime) {
+      const need = cw.def.magSize - cw.ammo;
+      const take = Math.min(need, cw.reserve);
+      cw.ammo += take; cw.reserve -= take;
+      cw.reloading = false; cw.reloadT = 0;
     }
   } else {
-    w.heat = clamp(w.heat - w.def.spreadRecover * dt, 0, w.def.spreadMax);
+    cw.heat = clamp(cw.heat - cw.def.spreadRecover * dt, 0, cw.def.spreadMax);
     if (Input.mouseDown && !sprinting) {
-      if (w.def.automatic) fire(w, dt);
-      else if (!w._firedThisClick) { fire(w, dt); w._firedThisClick = true; }
+      if (cw.def.automatic) fire(cw, dt);
+      else if (!cw._firedThisClick) { fire(cw, dt); cw._firedThisClick = true; }
     } else {
-      w._firedThisClick = false;
+      cw._firedThisClick = false;
     }
-    if (w.ammo === 0 && !w.reloading && w.reserve > 0 && Input.mouseDown) tryReload();
+    if (cw.ammo === 0 && !cw.reloading && cw.reserve > 0 && Input.mouseDown) tryReload();
   }
 
-  gunGroup.position.z = lerp(gunGroup.position.z, -0.55, Math.min(1, dt * 12));
+  // viewmodel: hip to sights; the fire kick pushes z back and recovers
+  const kick = gunGroup.position.z - lerp(HIP_POS.z, ADS_POS.z, player.adsPrev ?? player.ads);
+  gunGroup.position.x = lerp(HIP_POS.x, ADS_POS.x, player.ads);
+  gunGroup.position.y = lerp(HIP_POS.y, ADS_POS.y, player.ads) - (player.stance === "prone" ? 0.03 : 0);
+  gunGroup.position.z = lerp(HIP_POS.z, ADS_POS.z, player.ads) + kick * Math.max(0, 1 - dt * 12);
+  player.adsPrev = player.ads;
+  gunGroup.rotation.z = player.lean * 0.12;
+
   if (player.invuln > 0) player.invuln -= dt;
+  Input.pressed = {};
 }
 
 //////////////////////// MAIN UPDATE / RENDER ////////////////////////
 function update(dt) {
   dt = Math.min(dt, 0.033);
   updatePlayer(dt);
+  camera.getWorldPosition(playerHead);
+  player.supp = Math.max(0, player.supp - dt * 0.32);
 
   if (player.alive) {
     player.timeSinceDamage += dt;
@@ -2366,6 +2730,7 @@ function update(dt) {
   }
 
   updateEnemies(dt);
+  updateGrenades(dt);
   updatePickups(dt);
   if (mode === "campaign") {
     stats.time += dt;
@@ -2377,11 +2742,7 @@ function update(dt) {
   updateEffects(dt);
 
   screenShake = Math.max(0, screenShake - dt * 3);
-  if (screenShake > 0.001) {
-    camera.rotation.z = (Math.random() - 0.5) * screenShake * 0.04;
-  } else {
-    camera.rotation.z = 0;
-  }
+  camera.rotation.z = player.leanRoll + (screenShake > 0.001 ? (Math.random() - 0.5) * screenShake * 0.04 : 0);
 
   campLight.intensity = campLightBase * (1 + Math.sin(performance.now() / 500) * 0.17);
 
@@ -2441,7 +2802,19 @@ if (SNAP.get("snapshot")) {
     }
     if (SNAP.get("hud") === "0") el("hud").classList.add("hidden");
     el("waveBanner").classList.add("hidden");
+    const pose = SNAP.get("pose") || "";
+    if (pose.includes("ads")) Input.aiming = true;
+    if (pose.includes("prone")) Input.pressed.KeyZ = true;
+    if (pose.includes("leanR")) Input.keys.KeyE = true;
+    if (pose.includes("supp")) setInterval(() => { player.supp = 0.85; }, 100);
+    if (pose.includes("blast")) setTimeout(() => {
+      const f = new THREE.Vector3(Math.sin(player.yaw), 0, Math.cos(player.yaw)).multiplyScalar(-14);
+      const at = new THREE.Vector3(yawObject.position.x + f.x, 0, yawObject.position.z + f.z);
+      at.y = groundY(at.x, at.z);
+      player.invuln = 99; explode(at);
+    }, Number(SNAP.get("blastAt") || 5000));
     if (SNAP.get("test") === "flow") await runFlowTest();
+    if (SNAP.get("test") === "combat") await runCombatTest();
   })();
 }
 
@@ -2475,4 +2848,63 @@ async function runFlowTest() {
   await wait(2600);
   log("5 debrief shown:", !el("debrief").classList.contains("hidden"), "|", el("aarTime").textContent,
       "|", el("debriefMedal").textContent, "| saved:", JSON.stringify(loadProgress().completed));
+}
+
+async function runCombatTest() {
+  const log = (...a) => console.warn("[combat]", ...a);
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+  enemies.forEach(e => { e.alive = false; scene.remove(e.group); }); enemies = [];
+  player.invuln = 0;
+
+  // 1. stance hit model: a fixed rifleman at 25 m fires 400 rounds at each stance
+  const px = 0, pz = 30;
+  yawObject.position.set(px, groundY(px, pz) + 1.7, pz);
+  const t = ENEMY_TYPES.rifleman;
+  const shooter = { group: new THREE.Group(), type: t, typeName: "rifleman" };
+  shooter.group.position.set(px, groundY(px, pz - 25), pz - 25);
+  const realDamage = damagePlayer;
+  for (const stance of ["stand", "crouch", "prone"]) {
+    player.stance = stance; player.eyeH = STANCE[stance].eye;
+    yawObject.position.y = groundY(px, pz) + player.eyeH;
+    camera.updateMatrixWorld(true); camera.getWorldPosition(playerHead);
+    let hits = 0;
+    const origHp = player.health;
+    for (let i = 0; i < 400; i++) { player.health = 100; player.invuln = 0; const h0 = player.health; shootAtPlayer(shooter, t); if (player.health < h0) hits++; }
+    player.health = origHp;
+    log(`1 ${stance}: hit ${(hits / 4).toFixed(1)}% at 25 m | suppression ${player.supp.toFixed(2)}`);
+    player.supp = 0;
+  }
+  player.stance = "stand";
+
+  // 2. cover destruction by gunfire
+  const c = covers.find(cv => cv.kind === "sandbag");
+  const obsBefore = obstacles.length;
+  let shots = 0;
+  while (!c.destroyed && shots < 200) { damageCover(c, player.weapons[0].def.damage * 0.12); shots++; }
+  log("2 sandbag wall destroyed after", shots, "INSAS rounds | obstacles", obsBefore, "->", obstacles.length,
+      "| proxy removed", !blockerMeshes.includes(c.blocker.mesh));
+
+  // 3. grenade: throw from the player, expect a blast that kills an enemy at the landing point
+  yawObject.position.set(px, groundY(px, pz) + 1.7, pz);
+  player.yaw = 0; player.pitch = 0.15; yawObject.rotation.y = 0; pitchObject.rotation.x = 0.15;
+  camera.updateMatrixWorld(true);
+  player.grenades = 2;
+  throwGrenade();
+  const g = grenades[0];
+  let landed = null;
+  for (let i = 0; i < 400 && grenades.length; i++) { if (g.fuse < 0.05) landed = g.mesh.position.clone(); updateGrenades(1 / 60); }
+  log("3 grenade landed at", landed ? `${landed.x.toFixed(1)},${landed.z.toFixed(1)} (${(pz - landed.z).toFixed(1)} m out)` : "n/a", "| grenades left", player.grenades);
+
+  spawnEnemy("rifleman", { x: landed.x + 2, z: landed.z }); const victim = enemies[enemies.length - 1];
+  spawnEnemy("rifleman", { x: landed.x + 2, z: landed.z - 6 }); const sheltered = enemies[enemies.length - 1];
+  // put a fresh wall between the blast and the sheltered one
+  lrng = makeRng(5);
+  const before = covers.length;
+  sandbagWall(landed.x - 1, landed.z - 3.2, landed.x + 5, landed.z - 3.2, 4);
+  flushInstances();
+  const v0 = sheltered.hp;
+  explode(landed.clone());
+  log("3b open-ground enemy at 2 m alive:", victim.alive, "| sheltered enemy at ~6 m behind wall hp", v0, "->", Math.round(sheltered.hp),
+      "| new cover registered", covers.length > before);
+  log("4 sounds ok:", typeof Audio_.bulletCrack, typeof Audio_.explosion);
 }

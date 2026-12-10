@@ -233,6 +233,13 @@ kbd { font-family: var(--cond); font-weight: 600; font-size: 15px; letter-spacin
 #status .bar.health { height: 6px; }
 #status .bar.health .fill { background: var(--ink); }
 #status .bar.stamina .fill { background: var(--ink-3); }
+#stanceRow { display: flex; gap: 18px; font-size: 13px; letter-spacing: 0.22em; color: var(--ink-2); margin-top: 4px; }
+#hudGrenades { color: var(--ink-3); }
+#suppression {
+  position: absolute; inset: 0; opacity: 0;
+  background: radial-gradient(ellipse at center, rgba(0, 0, 0, 0) 35%, rgba(12, 10, 8, 0.55) 80%, rgba(8, 6, 4, 0.85) 100%);
+  backdrop-filter: blur(1.5px);
+}
 #healthText { font-size: 28px; font-weight: 600; letter-spacing: 0.02em; color: var(--ink); margin-top: 4px; }
 
 #weaponPanel { position: absolute; right: 30px; bottom: 26px; text-align: right; min-width: 200px; }
