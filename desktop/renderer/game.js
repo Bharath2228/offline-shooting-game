@@ -5,8 +5,9 @@ import { UnrealBloomPass } from "./vendor/postprocessing/UnrealBloomPass.js";
 import { OutputPass } from "./vendor/postprocessing/OutputPass.js";
 import { MISSIONS } from "./missions.js";
 import { buildTerrain } from "./terrain.js";
-import { makeSandbagGeometry, makeStoneGeometries, loadBoulders } from "./props.js";
+import { makeSandbagGeometry, makeStoneGeometries, loadBoulders, loadGear } from "./props.js";
 import { loadViewmodel, loadSoldier, bakeRifle } from "./characters.js";
+import { createWeather, createFlares } from "./weather.js";
 
 /* ============================================================
    OPERATION SENTINEL — Offline 3D Tactical Outpost Defense
@@ -26,7 +27,7 @@ function dist2D(x1, z1, x2, z2) { return Math.hypot(x2 - x1, z2 - z1); }
 //////////////////////// AUDIO ENGINE (synthesized, offline) ////////////////////////
 const Audio_ = (() => {
   let actx = null;
-  let master, dry, reverbSend, convolver, windGain, windStarted = false;
+  let master, dry, reverbSend, convolver, windGain, windLp, windStarted = false;
   const samples = {}; // name -> AudioBuffer, populated asynchronously
   let samplesLoading = false;
 
@@ -100,6 +101,7 @@ const Audio_ = (() => {
     src.buffer = buf; src.loop = true;
     const lp = ac.createBiquadFilter(); lp.type = "lowpass"; lp.frequency.value = 500;
     windGain = ac.createGain(); windGain.gain.value = 0.05;
+    windLp = lp;
     const lfo = ac.createOscillator(); lfo.type = "sine"; lfo.frequency.value = 0.07;
     const lfoGain = ac.createGain(); lfoGain.gain.value = 0.022;
     lfo.connect(lfoGain).connect(windGain.gain);
@@ -422,6 +424,36 @@ const Audio_ = (() => {
     rumble.start(t0);
   }
 
+  // wind bed follows the weather: louder and brighter in gusts and storms
+  function setWind(level) {
+    if (!windGain) return;
+    const t = actx.currentTime;
+    windGain.gain.setTargetAtTime(0.03 + level * 0.11, t, 0.6);
+    windLp.frequency.setTargetAtTime(380 + level * 900, t, 0.6);
+  }
+
+  // flare: a hollow launch thump and rising whoosh, then the pop of the charge
+  function flareLaunch(distance) {
+    const ac = ensure(); const t0 = ac.currentTime;
+    const near = clamp(1 - distance / 160, 0.1, 1);
+    thud(140, 0.12, 0.35 * near);
+    const src = ac.createBufferSource(); src.buffer = noiseBuffer(ac, 2.2);
+    const bp = ac.createBiquadFilter(); bp.type = "bandpass"; bp.Q.value = 3;
+    bp.frequency.setValueAtTime(500, t0);
+    bp.frequency.exponentialRampToValueAtTime(2600, t0 + 2);
+    const g = ac.createGain();
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.exponentialRampToValueAtTime(0.09 * near, t0 + 0.3);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + 2.1);
+    src.connect(bp).connect(g).connect(dry); g.connect(reverbSend);
+    src.start(t0);
+  }
+  function flarePop(distance) {
+    const near = clamp(1 - distance / 200, 0.1, 1);
+    thud(900, 0.05, 0.28 * near);
+    setTimeout(() => thud(260, 0.2, 0.12 * near), 40);
+  }
+
   function grenadePin() {
     thud(6000, 0.018, 0.14);
     setTimeout(() => thud(4200, 0.03, 0.1), 70);
@@ -431,6 +463,7 @@ const Audio_ = (() => {
   return {
     ensure, gunshot, weaponFire, reloadSound, hitSound, emptySound, enemyDeathSound, pickupSound,
     radioStinger, playerHurtSound, footstep, impactSound, bulletCrack, explosion, grenadePin, thud,
+    setWind, flareLaunch, flarePop,
   };
 })();
 
@@ -605,6 +638,15 @@ const TIME_PRESETS = {
     fog: { color: 0x1c2436, density: 0.0075 },
     exposure: 1.55, stars: true, disc: { color: 0xdfe8ff, size: 26, halo: 70 }, camp: 1.2,
   },
+  // moonless assault night: almost nothing to see until a flare goes up
+  assault: {
+    sky: [[0, "#020306"], [0.38, "#060a14"], [0.48, "#11141f"], [0.52, "#1a1a20"], [1, "#0c0b0a"]],
+    sun: { color: 0x8fa6d8, intensity: 0.32, dir: [-0.35, 0.8, -0.45] },
+    hemi: { sky: 0x2a3550, ground: 0x15120d, intensity: 0.42 },
+    ambient: { color: 0x2c3650, intensity: 0.22 },
+    fog: { color: 0x07090f, density: 0.0095 },
+    exposure: 1.4, stars: true, disc: { color: 0xc9d4ee, size: 7, halo: 22 }, camp: 0,
+  },
   dusk: {
     sky: [[0, "#27446e"], [0.3, "#5a7aa3"], [0.44, "#b9a796"], [0.5, "#f0c08c"], [0.53, "#d9a57a"], [1, "#5a4a3c"]],
     sun: { color: 0xffc58f, intensity: 3.0, dir: [0.7, 0.34, 0.6] },
@@ -615,6 +657,39 @@ const TIME_PRESETS = {
   },
 };
 let campLightBase = 1.2;
+
+// weather and flares (created once; levels configure them)
+const weather = createWeather(scene, (x, z) => groundY(x, z));
+const flares = createFlares(scene, {
+  groundY: (x, z) => groundY(x, z),
+  onLaunch: p => Audio_.flareLaunch(p.distanceTo(playerHead)),
+  onPop: p => Audio_.flarePop(p.distanceTo(playerHead)),
+  spawnSmoke: p => spawnParticles(p, 1, { speed: [0, 0.3], life: [3, 4.5], size: [0.5, 0.8], tex: smokeTex, gravity: 0.15, grow: 2.2, drag: 0.6, color: 0x9a948c, opacity: 0.35 }),
+});
+let flarePlan = null; // { from: [{x,z}], interval: [min,max], timer }
+
+// Time of day, weather and flares for a mission (or the endless defence).
+function applyAtmosphere(def = {}) {
+  applyTimeOfDay(def.time ?? "night");
+  weather.set(def.weather ?? {});
+  scene.fog.density += (def.weather?.snow ?? 0) * 0.004;
+  flares.clear();
+  flarePlan = def.flares ? { ...def.flares, timer: def.flares.first ?? 2 } : null;
+}
+
+function updateAtmosphere(dt) {
+  weather.update(dt, gameState === "playing" ? playerHead : yawObject.position);
+  flares.update(dt, weather.state.wind);
+  Audio_.setWind(clamp(weather.state.gust * (0.35 + weather.state.snow * 0.7 + weather.state.baseWind.length() * 0.08), 0, 1.4));
+  if (flarePlan && gameState === "playing") {
+    flarePlan.timer -= dt;
+    if (flarePlan.timer <= 0) {
+      const pts = typeof flarePlan.from === "function" ? flarePlan.from() : flarePlan.from;
+      if (pts.length) flares.launch(choice(pts));
+      flarePlan.timer = rand(flarePlan.interval[0], flarePlan.interval[1]);
+    }
+  }
+}
 
 function applyTimeOfDay(name) {
   const t = TIME_PRESETS[name] || TIME_PRESETS.night;
@@ -703,10 +778,13 @@ const stoneGeos = makeStoneGeometries(makeRng(77), 5);
 
 let boulderDefs = [];
 let SOLDIER = null;
+let GEAR = {};
+const GEAR_IDS = ["ammo_box", "wooden_military_crate", "metal_jerrycan_green", "Lantern_01", "pot_enamel_01", "vintage_radio_transceiver", "can_rusted"];
 const assetsReady = Promise.all([
   loadBoulders(["moon_rock_02", "moon_rock_03", "moon_rock_06", "moon_rock_07"])
     .then(b => { boulderDefs = b; })
     .catch(err => console.warn("[props] boulders failed to load", err)),
+  loadGear(GEAR_IDS).then(g => { GEAR = g; }),
   // (viewmodelReady is declared further down; it is only touched once this resolves)
   loadSoldier()
     .then(f => viewmodelReady.then(() => { if (VM.rifle) f.setRifle(VM.rifle); SOLDIER = f; }))
@@ -904,6 +982,98 @@ function computeSpawnMarkers() {
   }
 }
 
+//////////////////////// STORIES: abandoned gear and found letters ////////////////////////
+let stories = [];        // { pos, def, found }
+let storyNear = null;
+let letterOpen = null;
+
+const paperTex = makeCanvasTexture(128, 160, (ctx, w, h) => {
+  ctx.fillStyle = "#ddd2b8"; ctx.fillRect(0, 0, w, h);
+  ctx.strokeStyle = "rgba(40,50,90,0.45)"; ctx.lineWidth = 1.2;
+  for (let y = 22; y < h - 12; y += 9) {
+    ctx.beginPath(); ctx.moveTo(14, y);
+    for (let x = 14; x < w - 12 - Math.random() * 30; x += 6) ctx.lineTo(x, y + Math.sin(x * 0.4) * 1.2);
+    ctx.stroke();
+  }
+  ctx.strokeStyle = "rgba(90,70,40,0.35)"; ctx.beginPath(); ctx.moveTo(0, h / 2); ctx.lineTo(w, h / 2); ctx.stroke();
+});
+const paperGeo = new THREE.PlaneGeometry(0.21, 0.27);
+const paperMat = new THREE.MeshStandardMaterial({ map: paperTex, roughness: 0.95, side: THREE.DoubleSide });
+
+function buildStory(def) {
+  const c = Math.cos(def.rot || 0), s = Math.sin(def.rot || 0);
+  const local = (dx, dz) => ({ x: def.x + dx * c + dz * s, z: def.z - dx * s + dz * c });
+  for (const it of def.items) {
+    const g = GEAR[it.id];
+    if (!g) continue;
+    const p = local(it.dx, it.dz);
+    const o = g.template.clone();
+    o.rotation.y = (def.rot || 0) + (it.rot || 0);
+    if (it.tilt) o.rotation.z = it.tilt;
+    o.position.set(p.x, 0, p.z);
+    o.updateMatrixWorld(true);
+    // rest the lowest point of the (possibly tipped-over) item on the ground
+    const minY = new THREE.Box3().setFromObject(o).min.y;
+    o.position.y = groundY(p.x, p.z) - minY - 0.01;
+    levelGroup.add(o);
+  }
+  if (def.letter) {
+    const p = local(def.letter.dx, def.letter.dz);
+    if (def.letter.kind !== "slate") {
+      const m = new THREE.Mesh(paperGeo, paperMat);
+      m.rotation.set(-Math.PI / 2, 0, rand(-0.6, 0.6));
+      m.position.set(p.x, groundY(p.x, p.z) + 0.02, p.z);
+      m.receiveShadow = true;
+      levelGroup.add(m);
+    }
+    stories.push({ pos: new THREE.Vector3(p.x, groundY(p.x, p.z), p.z), def: def.letter, found: false });
+  }
+}
+
+function openLetter(st) {
+  letterOpen = st;
+  const d = st.def;
+  el("letter").classList.toggle("slate", d.kind === "slate");
+  el("letterTitle").textContent = d.title;
+  el("letterCaption").textContent = d.caption || "";
+  const body = el("letterBody");
+  body.textContent = "";
+  for (const line of d.body) { const p = document.createElement("p"); p.textContent = line; body.appendChild(p); }
+  el("letter").classList.remove("hidden");
+  Audio_.thud(2400, 0.05, 0.05);
+  if (!st.found) {
+    st.found = true;
+    stats.found = (stats.found || 0) + 1;
+    setTimeout(() => showToast(`FOUND ${stories.filter(s => s.found).length} / ${stories.length}`), 300);
+  }
+}
+function closeLetter() {
+  letterOpen = null;
+  el("letter").classList.add("hidden");
+}
+
+// runs before updatePlayer so it sees this frame's key presses
+function updateStories() {
+  if (letterOpen) {
+    if (Input.pressed.KeyF || !player.alive) closeLetter();
+    Input.pressed.KeyF = false;
+    return;
+  }
+  storyNear = null;
+  if (player.alive) {
+    let best = 2.2;
+    for (const st of stories) {
+      const d = Math.hypot(st.pos.x - yawObject.position.x, st.pos.z - yawObject.position.z);
+      if (d < best) { best = d; storyNear = st; }
+    }
+  }
+  el("interact").classList.toggle("hidden", !storyNear);
+  if (storyNear) {
+    el("interactText").textContent = storyNear.found ? "Read again" : (storyNear.def.kind === "slate" ? "Look closer" : "Read");
+    if (Input.pressed.KeyF) openLetter(storyNear);
+  }
+}
+
 function clearLevel() {
   levelGroup.traverse(o => {
     if (o.isInstancedMesh) o.dispose();
@@ -935,8 +1105,11 @@ function buildLevel(mission) {
   boulderInst = boulderDefs.map(() => []);
 
   const keepClear = [];
+  stories = [];
   if (mission) {
     mission.structures.forEach(buildStructure);
+    (mission.stories || []).forEach(buildStory);
+    (mission.stories || []).forEach(s => keepClear.push({ x: s.x, z: s.z, r: 4 }));
     keepClear.push({ x: mission.playerStart.x, z: mission.playerStart.z, r: 6 });
     mission.structures.forEach(s => keepClear.push({ x: s.x, z: s.z, r: (s.r ?? Math.max(s.w ?? 0, s.d ?? 0) / 2) + 4 }));
     mission.objectives.forEach(o => { if (o.x !== undefined) keepClear.push({ x: o.x, z: o.z, r: 5 }); });
@@ -1407,6 +1580,7 @@ function updateEffects(dt) {
     const p = particles[i];
     p.vy += p.gravity * dt;
     if (p.drag) { const k = Math.exp(-p.drag * dt); p.vx *= k; p.vy *= k; p.vz *= k; }
+    if (p.grow) { p.spr.position.x += weather.state.wind.x * 0.7 * dt; p.spr.position.z += weather.state.wind.y * 0.7 * dt; }
     p.spr.position.x += p.vx * dt;
     p.spr.position.y += p.vy * dt;
     p.spr.position.z += p.vz * dt;
@@ -1931,6 +2105,7 @@ function shootAtPlayer(e, t) {
   const reaches = obs >= along - 0.25;
 
   const end = from.clone().addScaledVector(_enemyDir, Math.min(obs, along + 20));
+  spawnParticles(from.clone().addScaledVector(_enemyDir, 0.6), 1, { speed: [0, 0], life: [0.05, 0.07], size: [0.35, 0.5], gravity: 0, color: 0xffd08a });
   spawnTracer(from, end, e.typeName === "marksman" ? 0xd08aff : 0xff9a6a);
   if (reaches && miss < STANCE[player.stance].hitR) {
     damagePlayer(t.dmg);
@@ -2582,6 +2757,9 @@ function saveBest() {
 }
 
 function clearSceneDynamics() {
+  flares.clear();
+  closeLetter();
+  el("interact").classList.add("hidden");
   grenades.forEach(g => scene.remove(g.mesh)); grenades = [];
   blastLight.intensity = 0;
   enemies.forEach(e => { scene.remove(e.group); if (e.laser) scene.remove(e.laser); });
@@ -2617,8 +2795,12 @@ async function startEndless() {
   mode = "endless";
   mission = null;
   beacon.visible = false;
-  applyTimeOfDay("night");
   buildLevel(null);
+  applyAtmosphere({
+    time: "assault",
+    weather: { snow: 0.35, wind: [2.4, 0.9] },
+    flares: { from: () => spawnMarkers, interval: [11, 17], first: 1.5 },
+  });
   clearSceneDynamics();
   initPlayer();
   stats = freshStats();
@@ -2632,8 +2814,8 @@ async function startMission(m) {
   await assetsReady;
   mode = "campaign";
   mission = m;
-  applyTimeOfDay(m.time ?? "night");
   buildLevel(m);
+  applyAtmosphere(m);
   clearSceneDynamics();
   initPlayer(m.playerStart, m.loadout);
   stats = freshStats();
@@ -2670,6 +2852,8 @@ function onMissionComplete() {
   el("aarKills").textContent = stats.kills;
   el("aarDamage").textContent = Math.round(stats.damageTaken);
   el("aarDeaths").textContent = stats.deaths;
+  el("aarLettersRow").classList.toggle("hidden", !stories.length);
+  el("aarLetters").textContent = `${stories.filter(s => s.found).length} of ${stories.length}`;
   el("debriefText").innerHTML = mission.debrief.map(p => `<p>${p}</p>`).join("");
 
   setTimeout(() => { el("hud").classList.add("hidden"); setScreen("debrief"); }, 2200);
@@ -2983,6 +3167,7 @@ function updatePlayer(dt) {
 //////////////////////// MAIN UPDATE / RENDER ////////////////////////
 function update(dt) {
   dt = Math.min(dt, 0.033);
+  updateStories();
   updatePlayer(dt);
   camera.getWorldPosition(playerHead);
   player.supp = Math.max(0, player.supp - dt * 0.32);
@@ -3007,6 +3192,7 @@ function update(dt) {
     updateWaveLogic(dt);
   }
   updateEffects(dt);
+  updateAtmosphere(dt);
 
   screenShake = Math.max(0, screenShake - dt * 3);
   camera.rotation.z = player.leanRoll + (screenShake > 0.001 ? (Math.random() - 0.5) * screenShake * 0.04 : 0);
@@ -3033,7 +3219,8 @@ function loop(ts) {
   const dt = lastTime ? (ts - lastTime) / 1000 : 0;
   lastTime = ts;
   if (gameState === "playing") update(dt);
-  else if (gameState === "menu") updateMenuCamera(ts);
+  else if (letterOpen) { closeLetter(); el("interact").classList.add("hidden"); }
+  else if (gameState === "menu") { updateMenuCamera(ts); updateAtmosphere(Math.min(dt, 0.05)); }
   gunGroup.visible = gameState !== "menu";
   composer.render();
   requestAnimationFrame(loop);
@@ -3043,8 +3230,8 @@ requestAnimationFrame(loop);
 // once the scanned rocks are in, put the prologue valley at dusk behind the menu
 assetsReady.then(() => {
   if (gameState !== "menu") return;
-  applyTimeOfDay("dusk");
   buildLevel(MISSIONS[0]);
+  applyAtmosphere({ ...MISSIONS[0], flares: null });
 });
 
 // Dev-only snapshot boot (see main.js): jump straight to a screen or scene.
@@ -3068,6 +3255,16 @@ if (SNAP.get("snapshot")) {
       player.yaw = cam[2]; player.pitch = cam[3];
     }
     if (SNAP.get("hud") === "0") el("hud").classList.add("hidden");
+    if (SNAP.get("read")) setTimeout(() => { const st = stories[Number(SNAP.get("read")) - 1]; if (st) openLetter(st); }, 1500);
+    // atmosphere overrides: time=assault&snow=0.8&wind=4,1&flares=1
+    if (SNAP.get("time") || SNAP.get("snow")) {
+      const w = (SNAP.get("wind") || "2,0.6").split(",").map(Number);
+      applyAtmosphere({
+        time: SNAP.get("time") || mission?.time || "night",
+        weather: { snow: Number(SNAP.get("snow") || 0), wind: w },
+        flares: SNAP.get("flares") ? { from: [{ x: -10, z: -60 }, { x: 15, z: -55 }], interval: [8, 12], first: 0.5 } : null,
+      });
+    }
     el("waveBanner").classList.add("hidden");
     const pose = SNAP.get("pose") || "";
     if (pose.includes("ads")) Input.aiming = true;

@@ -284,3 +284,34 @@ kbd { font-family: var(--cond); font-weight: 600; font-size: 15px; letter-spacin
   position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
   font-size: 18px; font-weight: 600; letter-spacing: 0.4em; text-transform: uppercase; color: var(--ink);
 }
+
+/* found letters and notes */
+#interact {
+  position: absolute; top: 58%; left: 0; width: 100%; text-align: center;
+  font-size: 13px; letter-spacing: 0.28em; text-transform: uppercase; color: var(--text);
+  text-shadow: 0 1px 3px rgba(0,0,0,0.8);
+}
+.key {
+  display: inline-block; min-width: 22px; padding: 2px 6px; margin-right: 10px;
+  border: 1px solid rgba(255,255,255,0.55); border-radius: 3px;
+  font-weight: 700; letter-spacing: 0; text-align: center;
+}
+#letter {
+  position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+  background: rgba(0,0,0,0.55); z-index: 40;
+}
+#letter.hidden { display: none; }
+#letter .paper {
+  width: min(560px, 86vw); max-height: 80vh; overflow: auto;
+  padding: 38px 46px 30px;
+  background: #e6dcc4 linear-gradient(180deg, rgba(255,255,255,0.18), rgba(120,90,40,0.12));
+  color: #2b2318; box-shadow: 0 18px 60px rgba(0,0,0,0.6);
+  transform: rotate(-0.8deg);
+  font-family: Georgia, "Times New Roman", serif;
+}
+#letter.slate .paper { background: #4a3c2c linear-gradient(180deg, rgba(255,255,255,0.06), rgba(0,0,0,0.2)); color: #e4d8c0; }
+#letterTitle { font-size: 13px; letter-spacing: 0.3em; text-transform: uppercase; opacity: 0.65; font-family: inherit; }
+#letterCaption { font-size: 13px; font-style: italic; opacity: 0.7; margin: 6px 0 22px; }
+#letterBody p { font-size: 17px; line-height: 1.6; margin: 0 0 12px; font-style: italic; }
+.letter-close { margin-top: 22px; font-size: 11px; letter-spacing: 0.25em; text-transform: uppercase; opacity: 0.6; }
+.letter-close .key { border-color: currentColor; }

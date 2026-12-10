@@ -15,6 +15,8 @@ export const MISSIONS = [
     available: true,
     seed: 1999,
     time: "dusk",
+    // late-season flurries at altitude, blown down the valley from the north-west
+    weather: { snow: 0.22, drift: 0.3, wind: [1.6, 1.9] },
     loadout: [true, true, false, false],
     playerStart: { x: 0, z: 44, yaw: 0 },
 
@@ -40,6 +42,57 @@ export const MISSIONS = [
       "Your section is ordered forward to Observation Post Kilo. Get eyes on the ridge, hold the post against whatever comes down it, then clear the position they have built on the north slope.",
     ],
     note: "Outpost Kilo and your section are fictional. The situation they are placed in is not.",
+
+    // Things left behind. Gear ids are models in models/props; a "letter" can
+    // be picked up and read with F. All people in them are fictional.
+    stories: [
+      {
+        // the patrol that went up before you: they got this far
+        x: 19, z: 2, rot: 0.6,
+        items: [
+          { id: "vintage_radio_transceiver", dx: 0, dz: 0, rot: 0.3 },
+          { id: "metal_jerrycan_green", dx: 0.9, dz: 0.4, rot: -0.4 },
+          { id: "ammo_box", dx: -0.7, dz: 0.5, rot: 1.2 },
+          { id: "pot_enamel_01", dx: 0.4, dz: -0.8, rot: 0, tilt: 1.4 },
+          { id: "Lantern_01", dx: -0.5, dz: -0.6, rot: 0.8 },
+        ],
+        letter: {
+          dx: 0.15, dz: 0.85,
+          title: "An unsent letter",
+          caption: "Folded into a field dressing pouch beside a dead radio set.",
+          body: [
+            "Respected Maa,",
+            "We are sent up for a few days to look at the ridge. Nothing to worry. The snow has gone early this year and the grass is already coming up on the slopes, the shepherds say they have never seen it so early.",
+            "The radio battery is weak in the cold so I am writing instead. Tell Chhotu I have kept the stone he asked for, a white one from the river.",
+            "Last night we saw lights on the top where nobody should be. Havildar sahib says it is shepherds also. I think so too.",
+            "Your son,",
+            "Bishan",
+          ],
+        },
+      },
+      {
+        // inside the hostile position: these positions were not built in a night
+        x: -9, z: -38.6, rot: -0.2,
+        items: [
+          { id: "wooden_military_crate", dx: 0, dz: 0, rot: 0 },
+          { id: "wooden_military_crate", dx: 1.15, dz: 0.1, rot: 0.08 },
+          { id: "ammo_box", dx: 0.5, dz: 0.9, rot: 0.5 },
+          { id: "can_rusted", dx: -0.8, dz: 0.6, rot: 0 },
+          { id: "can_rusted", dx: -1.0, dz: 0.9, rot: 1, tilt: 1.57 },
+          { id: "can_rusted", dx: -0.6, dz: 1.1, rot: 2 },
+        ],
+        letter: {
+          dx: 0.6, dz: 0.45, kind: "slate",
+          title: "Marks on a crate lid",
+          caption: "Scratched into the wood with a bayonet point.",
+          body: [
+            "Rows of tally marks in groups of five — one for each day. Forty-one of them.",
+            "Below, a ration count: flour, sugar, tea, kerosene, each crossed out and re-written lower, again and again.",
+            "Whoever kept it had been up here since the snow was deep, waiting for the passes to open behind them.",
+          ],
+        },
+      },
+    ],
 
     structures: [
       { kind: "sandbagRing", x: 4, z: 10, r: 3.6, gapAngle: Math.PI / 2 },

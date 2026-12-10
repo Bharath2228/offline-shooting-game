@@ -60,6 +60,7 @@
       <div><kbd>Q / E</kbd><span>Lean left / right</span></div>
       <div><kbd>G</kbd><span>Throw grenade</span></div>
       <div><kbd>B</kbd><span>Blind-fire over cover (crouched)</span></div>
+      <div><kbd>F</kbd><span>Read letters and notes you find</span></div>
       <div><kbd>Esc</kbd><span>Pause</span></div>
     </div>
     <p class="body-text">Get low. Crouching and going prone steady your aim and make you a smaller target;
@@ -130,6 +131,7 @@
       <tr><td>Hostiles neutralised</td><td id="aarKills"></td></tr>
       <tr><td>Damage taken</td><td id="aarDamage"></td></tr>
       <tr><td>Times killed in action</td><td id="aarDeaths"></td></tr>
+      <tr id="aarLettersRow"><td>Things found</td><td id="aarLetters"></td></tr>
     </table>
     <div class="section-label">After the battle</div>
     <div id="debriefText" class="body-text"></div>
@@ -173,6 +175,14 @@
 </div>
 
 <!-- ===================== HUD ===================== -->
+<div id="letter" class="hidden">
+  <div class="paper">
+    <div id="letterTitle"></div>
+    <div id="letterCaption"></div>
+    <div id="letterBody"></div>
+    <div class="letter-close"><span class="key">F</span> Put it back</div>
+  </div>
+</div>
 <div id="hud" class="hidden">
   <div id="suppression"></div>
   <div id="vignette"></div>
@@ -191,6 +201,7 @@
     <div id="objProgress"></div>
   </div>
   <div id="toast" class="hidden"></div>
+  <div id="interact" class="hidden"><span class="key">F</span><span id="interactText">Read</span></div>
 
   <div id="minimapBox">
     <canvas id="minimap" width="200" height="200"></canvas>

@@ -67,3 +67,22 @@ export function loadBoulders(ids) {
     }, undefined, reject);
   })));
 }
+
+// Small scanned gear props (Poly Haven, CC0). Each is kept as a whole scene
+// (some have several meshes), re-based so its footprint is centred and it
+// stands on y = 0. Returns { id: { template, size } }.
+export function loadGear(ids) {
+  const loader = new GLTFLoader();
+  return Promise.all(ids.map(id => new Promise(resolve => {
+    loader.load(`models/props/${id}/${id}_1k.gltf`, gltf => {
+      const root = gltf.scene;
+      root.updateMatrixWorld(true);
+      const box = new THREE.Box3().setFromObject(root);
+      const holder = new THREE.Group();
+      root.position.set(-(box.min.x + box.max.x) / 2, -box.min.y, -(box.min.z + box.max.z) / 2);
+      holder.add(root);
+      root.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+      resolve([id, { template: holder, size: box.getSize(new THREE.Vector3()) }]);
+    }, undefined, err => { console.warn("[props] gear failed", id, err); resolve([id, null]); });
+  }))).then(list => Object.fromEntries(list.filter(([, v]) => v)));
+}

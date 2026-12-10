@@ -15,4 +15,7 @@ models/soldier/  (enemy soldier)
 models/rocks/  (boulders)
   Poly Haven (https://polyhaven.com), CC0.
 
+models/props/  (abandoned gear: ammo box, crates, jerrycan, lantern, pot, radio, cans)
+  Poly Haven (https://polyhaven.com), CC0.
+
 Each model folder also contains the licence.txt it was downloaded with.
