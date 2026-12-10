@@ -8,6 +8,7 @@ import { buildTerrain } from "./terrain.js";
 import { makeSandbagGeometry, makeStoneGeometries, loadBoulders, loadGear } from "./props.js";
 import { loadViewmodel, loadSoldier, bakeRifle } from "./characters.js";
 import { createWeather, createFlares } from "./weather.js";
+import { buildPistol } from "./pistol.js";
 
 /* ============================================================
    OPERATION SENTINEL — Offline 3D Tactical Outpost Defense
@@ -757,7 +758,7 @@ function updateAtmosphere(dt) {
   weather.update(dt, gameState === "playing" ? playerHead : yawObject.position);
   flares.update(dt, weather.state.wind);
   Audio_.setWind(clamp(weather.state.gust * (0.35 + weather.state.snow * 0.7 + weather.state.baseWind.length() * 0.08), 0, 1.4));
-  if (flarePlan && gameState === "playing") {
+  if (flarePlan && gameState === "playing" && !(flarePlan.until !== undefined && mode === "campaign" && objIndex >= flarePlan.until)) {
     flarePlan.timer -= dt;
     if (flarePlan.timer <= 0) {
       let pts = typeof flarePlan.from === "function" ? flarePlan.from() : flarePlan.from;
@@ -1417,8 +1418,174 @@ const viewmodelReady = loadViewmodel().then(({ root, clips }) => {
     if (ev.action !== VM.actions.Fire_single) vmRest(ev.action);
   });
   buildGunMesh();
+  setupPistol();
   vmPlay("Put_in");
 }).catch(err => console.error("viewmodel failed to load", err));
+
+// The arms model only comes with a rifle. For the pistol the rifle parts are
+// hidden, the left arm is moved away out of view, and the right arm is posed in
+// code (two-bone IK) so the hand reaches a modelled pistol held out in front,
+// closing on its grip exactly as it closes on the rifle's grip.
+const PISTOL_SIGHT_Z = 0.5;                                   // front sight from the eye when aimed
+const PISTOL_HIP = new THREE.Vector3(0.11, -0.15, -0.44);     // grip position at the hip (camera space)
+const PISTOL_ADS = new THREE.Vector3(0, -0.093, -PISTOL_SIGHT_Z + 0.146);
+const GRIP_TRIM = new THREE.Vector3(-0.03, -0.008, 0);
+const PISTOL_TUNE = (() => {
+  const q = new URLSearchParams(location.search).get("pg");
+  const v = q ? q.split(",").map(Number) : [];
+  return new THREE.Vector3(v[0] ?? 0, v[1] ?? 0, v[2] ?? 0);
+})();
+function setupPistol() {
+  const root = VM.model;
+  const wpn = root.getObjectByName("wpn_body_068");
+  const B = {
+    upper: root.getObjectByName("upperarm_r_010"),
+    fore: root.getObjectByName("forearm_r_011"),
+    hand: root.getObjectByName("hand_r_016"),
+    palm: root.getObjectByName("palm_3_r_025"),
+  };
+  VM.armL = root.getObjectByName("upperarm_l_036");
+  VM.rifleParts = [];
+  root.traverse(o => { if (o.isSkinnedMesh && /aks74u|bullet/.test(o.material.name)) VM.rifleParts.push(o); });
+  VM.adsRifle = { pos: VM.adsPos.clone(), quat: VM.adsQuat.clone() };
+  if (!wpn || !B.upper || !B.fore || !B.hand || !B.palm) { console.warn("pistol: bones not found"); return; }
+
+  const a = VM.actions.Fire_single;
+  a.reset().play(); VM.mixer.update(0);
+  VM.holder.updateMatrixWorld(true);
+  const toHolder = new THREE.Matrix4().copy(VM.holder.matrixWorld).invert();
+  const inH = o => new THREE.Matrix4().multiplyMatrices(toHolder, o.matrixWorld);
+  const at = o => new THREE.Vector3().setFromMatrixPosition(inH(o));
+  // the rifle grip in the closed fist, with the weapon bone's axes: that is the
+  // frame the pistol's own grip frame has to match
+  const grip = at(B.hand).lerp(at(B.palm), 0.55);
+  const bp = new THREE.Vector3(), bq = new THREE.Quaternion(), bs = new THREE.Vector3();
+  inH(wpn).decompose(bp, bq, bs);
+  // trim (pistol axes) from the bone line into the palm, measured from snapshots
+  const gt = (new URLSearchParams(location.search).get("gt") || "").split(",").filter(Boolean).map(Number);
+  grip.add(new THREE.Vector3(gt[0] ?? GRIP_TRIM.x, gt[1] ?? GRIP_TRIM.y, gt[2] ?? GRIP_TRIM.z).applyQuaternion(bq));
+  const gripFrame = new THREE.Matrix4().compose(grip, bq, new THREE.Vector3(1, 1, 1));
+  const handH = inH(B.hand);
+  const hp = new THREE.Vector3(), hq = new THREE.Quaternion(), hs = new THREE.Vector3();
+  handH.decompose(hp, hq, hs);
+  VM.handInGrip = new THREE.Matrix4().copy(gripFrame).invert().multiply(new THREE.Matrix4().compose(hp, hq, new THREE.Vector3(1, 1, 1)));
+  const S = at(B.upper), E = at(B.fore);
+  VM.arm = { ...B, L1: S.distanceTo(E), L2: E.distanceTo(hp) };
+
+  const P = buildPistol();
+  P.group.visible = false;
+  VM.holder.add(P.group);
+  VM.pistol = P;
+  VM.pistolDraw = 1;
+
+  // left arm: dropped well down and back, out of every view
+  if (VM.armL) {
+    const w0 = VM.armL.getWorldPosition(new THREE.Vector3());
+    const down = new THREE.Vector3(-0.2, -1.4, 0.6).transformDirection(VM.holder.matrixWorld).multiplyScalar(1.5);
+    const l0 = VM.armL.parent.worldToLocal(w0.clone());
+    const l1 = VM.armL.parent.worldToLocal(w0.clone().add(down));
+    VM.armLOffset = l1.sub(l0);
+  }
+  a.stop();
+  VM.look = null;
+}
+
+// Split part of the section off on its own route (objective data:
+// element: { mates: [1, 2], x, z, go: "radio line", arrive: "radio line" }),
+// or bring it back (element: null).
+function setElement(def) {
+  if (!def) {
+    const back = squad.filter(m => m.element && m.state !== "dead");
+    squad.forEach(m => { m.element = null; });
+    if (back.length) bark(back[0], "Bravo rejoining.", 2);
+    updateSquadHud(true);
+    return;
+  }
+  // facing for the spread: across the line from the element to the objective
+  const t = mission.objectives.find((o, j) => j >= objIndex && o.x !== undefined && o.type !== "reach") || def;
+  let fx = (t.x ?? def.x) - def.x, fz = (t.z ?? def.z) - def.z;
+  const fl = Math.hypot(fx, fz);
+  if (fl < 1) { fx = 0; fz = -1; } else { fx /= fl; fz /= fl; }
+  const point = { x: def.x, z: def.z, sx: -fz, sz: fx, arrive: def.arrive, reported: false };
+  const mates = squad.filter(m => def.mates.includes(m.i) && m.state !== "dead");
+  mates.forEach(m => { m.element = point; m.cover = null; m.settled = false; });
+  if (mates.length && def.go) bark(mates[0], def.go, 2);
+  updateSquadHud(true);
+}
+
+// show the gun that is actually in hand
+function applyWeaponLook() {
+  if (!VM.pistol) return;
+  const pistol = currentWeapon().def.id === "pistol";
+  if (VM.look === pistol) return;
+  VM.look = pistol;
+  VM.rifleParts.forEach(o => { o.visible = !pistol; });
+  VM.pistol.group.visible = pistol;
+  if (pistol) { VM.adsPos.set(0, 0, 0); VM.adsQuat.identity(); VM.pistolDraw = 0; }
+  else { VM.adsPos.copy(VM.adsRifle.pos); VM.adsQuat.copy(VM.adsRifle.quat); }
+}
+
+// Pose the pistol in front of the camera and bring the right arm to it.
+// Runs after the animation mixer, so it overrides the rifle animation.
+const _pv = { a: new THREE.Vector3(), b: new THREE.Vector3(), c: new THREE.Vector3(), d: new THREE.Vector3(),
+  q: new THREE.Quaternion(), q2: new THREE.Quaternion(), m: new THREE.Matrix4(), e: new THREE.Euler() };
+function updatePistolPose(dt) {
+  const P = VM.pistol, A = VM.arm;
+  const w = currentWeapon();
+  VM.pistolDraw = Math.min(1, VM.pistolDraw + dt / 0.35);
+  const draw = 1 - Math.pow(1 - VM.pistolDraw, 3);
+  const e = player.ads * player.ads * (3 - 2 * player.ads);
+  const reload = w.reloading ? Math.sin(Math.min(1, w.reloadT / (w.reloadDur || w.def.reloadTime)) * Math.PI) : 0;
+
+  // pistol frame in holder (camera) space
+  const g = P.group;
+  g.position.lerpVectors(PISTOL_HIP, PISTOL_ADS, e).add(PISTOL_TUNE);
+  g.position.y -= (1 - draw) * 0.22 + reload * 0.07;
+  g.position.z += (1 - draw) * 0.08;
+  const kick = Math.min(player.gunKick, 0.2);
+  g.position.z += kick * 0.6;
+  g.position.y += kick * 0.25;
+  _pv.e.set(kick * 3.2 - (1 - draw) * 0.9 - reload * 0.55, (1 - e) * 0.05, (1 - e) * -0.06 + reload * 0.5);
+  g.quaternion.setFromEuler(_pv.e);
+  g.updateMatrix();
+
+  // where the hand has to be, and the two-bone solve that gets it there
+  VM.holder.updateMatrixWorld(true);
+  const HW = VM.holder.matrixWorld;
+  _pv.m.multiplyMatrices(g.matrix, VM.handInGrip).premultiply(HW);
+  const handPos = new THREE.Vector3(), handQ = new THREE.Quaternion(), hs = new THREE.Vector3();
+  _pv.m.decompose(handPos, handQ, hs);
+  const S = A.upper.getWorldPosition(_pv.a);
+  const holderScale = new THREE.Vector3().setFromMatrixScale(HW).x;
+  const L1 = A.L1 * holderScale, L2 = A.L2 * holderScale;
+  const toH = _pv.b.subVectors(handPos, S);
+  const D = Math.min(toH.length(), (L1 + L2) * 0.999);
+  const dir = toH.normalize();
+  // elbow hangs down and out to the right
+  const pole = _pv.c.set(0.8, -1, 0.25).transformDirection(HW);
+  pole.addScaledVector(dir, -pole.dot(dir)).normalize();
+  const along = (L1 * L1 - L2 * L2 + D * D) / (2 * D);
+  const up = Math.sqrt(Math.max(0, L1 * L1 - along * along));
+  const elbow = _pv.d.copy(S).addScaledVector(dir, along).addScaledVector(pole, up);
+  const reach = S.clone().addScaledVector(dir, D);
+  aimBone(A.upper, A.fore, elbow);
+  aimBone(A.fore, A.hand, reach);
+  // hand orientation: whatever closes it on the pistol grip
+  A.hand.parent.getWorldQuaternion(_pv.q2).invert();
+  A.hand.quaternion.copy(_pv.q2.multiply(handQ));
+  A.hand.updateMatrixWorld(true);
+}
+// rotate `bone` (minimal turn) so that `child` points at `target` (world space)
+function aimBone(bone, child, target) {
+  const P = bone.getWorldPosition(new THREE.Vector3());
+  const C = child.getWorldPosition(new THREE.Vector3());
+  const from = C.sub(P).normalize(), to = target.clone().sub(P).normalize();
+  const turn = new THREE.Quaternion().setFromUnitVectors(from, to);
+  const wq = bone.getWorldQuaternion(new THREE.Quaternion());
+  const pq = bone.parent.getWorldQuaternion(new THREE.Quaternion()).invert();
+  bone.quaternion.copy(pq.multiply(turn.multiply(wq)));
+  bone.updateMatrixWorld(true);
+}
 
 // Find the rifle's sight line in holder space at the rest pose and solve the
 // transform that lays it along the camera's view axis (-Z through the centre).
@@ -2148,7 +2315,7 @@ function updateSupportHud() {
   const parts = [];
   if (mission?.support) {
     parts.push(`ARTY ${support.artillery}`);
-    if (support.air || objIndex >= (mission.support.airFrom ?? 0)) parts.push(`AIR ${support.air}`);
+    if (support.air || (mission.support.airFrom !== undefined && objIndex >= mission.support.airFrom)) parts.push(`AIR ${support.air}`);
   }
   elx.textContent = parts.join(" · ");
   elx.classList.toggle("spent", total === 0);
@@ -2156,7 +2323,9 @@ function updateSupportHud() {
 
 // out in the dark, nobody shoots straight until a flare goes up
 function darkMul() {
-  return mission?.night && flares.activeCount() === 0 && !(mission.light && mission.light[objIndex] === "dawn") ? 1.7 : 1;
+  if (!mission?.night || flares.activeCount() > 0) return 1;
+  const now = mission.light?.[objIndex] ?? mission.time;
+  return now === "assault" || now === "night" ? 1.7 : 1;
 }
 
 //////////////////////// ENEMIES ////////////////////////
@@ -2683,7 +2852,9 @@ function issueOrder(kind) {
     bark(live[0], choice(["Holding here.", "Holding. We've got this side."]), 2);
   } else {
     label = "REGROUP";
-    bark(live[0], choice(["Coming to you.", "On you."]), 2);
+    const wasSplit = live.some(m => m.element);
+    live.forEach(m => { m.element = null; });
+    bark(live[0], wasSplit ? "Bravo, Alpha — on me, rejoin." : choice(["Coming to you.", "On you."]), 2);
   }
   squadOrder = { kind, point };
   live.forEach(m => { m.cover = null; m.settled = false; });
@@ -2801,6 +2972,37 @@ function updateSquad(dt) {
     if (m.reviveTarget) {
       const r = m.reviveTarget.group.position;
       anchor = { x: r.x + 0.8, z: r.z + 0.3 };
+    } else if (m.element) {
+      // detached element: its own route, spread across its line of advance
+      const p = m.element;
+      const mates = squad.filter(o => o.element === p && o.state === "ok");
+      const k = mates.indexOf(m), n = mates.length;
+      const off = (k - (n - 1) / 2) * 3.2;
+      anchor = { x: p.x + off * p.sx, z: p.z + off * p.sz };
+      // nobody to shoot at but the position isn't clear: go and dig them out
+      m.blindT = m.target ? 0 : (m.blindT || 0) + dt;
+      if (m.blindT > 4) {
+        let near = null, nd = 30;
+        for (const e of enemies) {
+          if (!e.alive) continue;
+          const d = dist2D(p.x, p.z, e.group.position.x, e.group.position.z);
+          if (d < nd) { nd = d; near = e; }
+        }
+        if (near) {
+          const ex = near.group.position.x, ez = near.group.position.z;
+          // close to ~7 m, coming round the side the element is on, each man a little apart
+          let dx = m.group.position.x - ex, dz = m.group.position.z - ez;
+          const dl = Math.hypot(dx, dz) || 1; dx /= dl; dz /= dl;
+          const side = (k - (n - 1) / 2) * 0.6;
+          const c = Math.cos(side), s2 = Math.sin(side);
+          anchor = { x: ex + (dx * c - dz * s2) * 7, z: ez + (dx * s2 + dz * c) * 7 };
+          if (!m.diggingOut) { m.diggingOut = true; if (k === 0) bark(m, "Can't see him — Bravo moving in!", 1); }
+        }
+      } else m.diggingOut = false;
+      if (!p.reported && n && mates.every(o => dist2D(o.group.position.x, o.group.position.z, p.x, p.z) < 6)) {
+        p.reported = true;
+        if (p.arrive) bark(mates[0], p.arrive, 2);
+      }
     } else if (squadOrder.kind === "hold" && m.holdPoint) {
       anchor = m.holdPoint;
     } else if ((squadOrder.kind === "push" || squadOrder.kind === "flank") && squadOrder.point) {
@@ -3047,7 +3249,7 @@ function updateSquadHud(force) {
     const row = document.createElement("div");
     row.className = "mate-row " + m.state;
     const name = document.createElement("span");
-    name.textContent = m.callsign;
+    name.textContent = m.callsign + (m.element ? " · BRAVO" : "");
     const st = document.createElement("span");
     st.className = "mate-state";
     if (m.state === "ok") {
@@ -3350,6 +3552,7 @@ function startObjective(i, instantLight = false) {
     obj.left = o.duration;
   }
   barrage = o.barrage ? { ...o.barrage, t: 0.5 } : null;
+  if (o.element !== undefined) setElement(o.element);
   if (mission.support?.airFrom === i && support.air === 0 && !obj.airGiven) {
     support.air = mission.support.air ?? 1;
     setTimeout(() => bark(STRIKE_PILOT, "First light. Air is on station — mark your target.", 2), 2500);
@@ -4002,8 +4205,9 @@ function updatePlayer(dt) {
   player.bipod = player.stance === "prone" && !moving && w.def.id === "insas";
 
   const speed = player.speedWalk * st.speed * (sprinting ? player.sprintMul : 1) * (1 - player.ads * 0.35);
-  const forward = new THREE.Vector3(Math.sin(player.yaw), 0, Math.cos(player.yaw));
-  const right = new THREE.Vector3(Math.sin(player.yaw + Math.PI / 2), 0, Math.cos(player.yaw + Math.PI / 2));
+  // yaw 0 looks down -Z, so "forward" is (-sin, -cos); right is (cos, -sin)
+  const forward = new THREE.Vector3(-Math.sin(player.yaw), 0, -Math.cos(player.yaw));
+  const right = new THREE.Vector3(Math.cos(player.yaw), 0, -Math.sin(player.yaw));
   const move = new THREE.Vector3();
   move.addScaledVector(forward, -mvz).addScaledVector(right, mvx);
 
@@ -4117,6 +4321,7 @@ function updatePlayer(dt) {
 
   // viewmodel: hip to sights; the fire kick pushes z back and recovers
   if (VM.model) {
+    applyWeaponLook();
     HIP_POS.set(0, 0, 0); ADS_POS.set(0, 0, 0);
     const e = player.ads * player.ads * (3 - 2 * player.ads);
     VM.holder.position.lerpVectors(_zero3, VM.adsPos, e);
@@ -4152,7 +4357,14 @@ function update(dt) {
     }
   }
 
-  if (VM.mixer) VM.mixer.update(dt);
+  if (VM.mixer) {
+    VM.mixer.update(dt);
+    // one-handed with the pistol: the left arm is folded away out of view
+    if (VM.look) {
+      if (VM.armL && VM.armLOffset) VM.armL.position.add(VM.armLOffset);
+      updatePistolPose(dt);
+    }
+  }
   updateEnemies(dt);
   updateSquad(dt);
   updateSupport(dt);
@@ -4243,7 +4455,9 @@ if (SNAP.get("snapshot")) {
     }
     el("waveBanner").classList.add("hidden");
     const pose = SNAP.get("pose") || "";
+    if (SNAP.get("weapon")) { const wi = Number(SNAP.get("weapon")); player.unlocked[wi] = true; switchWeapon(wi); }
     if (pose.includes("ads")) Input.aiming = true;
+    if (pose.includes("swapback")) setTimeout(() => switchWeapon(0), 2500);
     if (pose.includes("prone")) Input.pressed.KeyZ = true;
     if (pose.includes("leanR")) Input.keys.KeyE = true;
     if (pose.includes("blindfire")) { Input.keys.ControlLeft = true; Input.keys.KeyB = true; }
@@ -4281,10 +4495,63 @@ if (SNAP.get("snapshot")) {
     if (SNAP.get("test") === "combat") await runCombatTest();
     if (SNAP.get("test") === "squad") await runSquadTest();
     if (SNAP.get("test") === "strike") await runStrikeTest();
+    if (SNAP.get("test") === "move") await runMoveTest();
+    if (SNAP.get("test") === "element") await runElementTest();
   })();
 }
 
 // Dev-only: section AI — formation, contact, cover, orders, down/revive, failure.
+async function runElementTest() {
+  const log = (...a) => console.warn("[element]", ...a);
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+  const radio = [];
+  const box = el("radio");
+  new MutationObserver(() => { for (const n of box.children) { const t = n.textContent; if (!radio.includes(t)) radio.push(t); } })
+    .observe(box, { childList: true });
+  const keep = () => { player.health = player.maxHealth; player.invuln = 1; };
+  const where = () => squad.map(m => `${m.callsign}${m.element ? "(B)" : ""}@${m.group.position.x.toFixed(0)},${m.group.position.z.toFixed(0)}`).join(" ");
+  log("start:", where(), "| hud", el("squadRows").textContent);
+  // walk Alpha to the west spur
+  for (let i = 0; i < 60 && objIndex === 0; i++) { keep(); yawObject.position.x = -20; yawObject.position.z = 26; await wait(250); }
+  log("obj 2 started:", where());
+  // Alpha clears only the west outpost; Bravo has to take the east one itself
+  const east = () => enemies.filter(e => e.alive && e.group.position.x > 5);
+  for (let i = 0; i < 8; i++) { keep(); enemies.filter(e => e.alive && e.group.position.x < 0).forEach(e => damageEnemy(e, 999)); await wait(250); }
+  let t = 0;
+  for (; t < 90 && east().length && objIndex === 1; t++) { keep(); await wait(1000); if (t % 10 === 0) log(`  t=${t}s east alive ${east().length} |`, where(), "| kills by player", stats.kills); }
+  log("east outpost:", east().length ? "NOT cleared" : `cleared by Bravo in ~${t}s`, "| player kills", stats.kills, "| obj", objIndex);
+  // jump to the ridge assault and watch Bravo converge on the east end
+  enemies.forEach(e => { e.alive = false; scene.remove(e.group); }); enemies = [];
+  startObjective(3);
+  yawObject.position.x = -14; yawObject.position.z = -24;
+  squad.forEach(m => { if (m.element) { m.group.position.x = 19; m.group.position.z = 3; } });
+  for (let i = 0; i < 40; i++) { keep(); await wait(1000); }
+  const b = squad.filter(m => m.element);
+  log("ridge: Bravo distances to east end:", b.map(m => dist2D(m.group.position.x, m.group.position.z, 15, -27).toFixed(1)).join(", "), "| ridge defenders left", enemies.filter(e => e.alive).length, "/ 8");
+  // regroup order brings Bravo back
+  issueOrder("follow");
+  await wait(300);
+  log("after regroup: element members", squad.filter(m => m.element).length);
+  log("radio:", radio.join(" || "));
+}
+
+async function runMoveTest() {
+  const log = (...a) => console.warn("[move]", ...a);
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+  const tryKey = async (key, yaw) => {
+    player.yaw = yaw;
+    const x0 = yawObject.position.x, z0 = yawObject.position.z;
+    Input.keys[key] = true; await wait(700); Input.keys[key] = false; await wait(100);
+    const dx = yawObject.position.x - x0, dz = yawObject.position.z - z0;
+    // what the camera actually faces
+    const f = camera.getWorldDirection(new THREE.Vector3());
+    const r = new THREE.Vector3(-f.z, 0, f.x).normalize();
+    const fwd = dx * f.x + dz * f.z, side = dx * r.x + dz * r.z;
+    log(`${key} at yaw ${yaw.toFixed(2)}: moved ${Math.hypot(dx, dz).toFixed(2)} m | along view ${fwd.toFixed(2)} | to the right ${side.toFixed(2)}`);
+  };
+  for (const yaw of [0, 1.2]) for (const k of ["KeyW", "KeyS", "KeyA", "KeyD"]) await tryKey(k, yaw);
+}
+
 async function runStrikeTest() {
   const log = (...a) => console.warn("[strike]", ...a);
   const wait = ms => new Promise(r => setTimeout(r, ms));
@@ -4498,6 +4765,8 @@ async function runFlowTest() {
     keepAlive();
     if (!seen.has(objIndex)) { seen.add(objIndex); log(`  objective ${objIndex + 1}: ${el("objText").textContent} | light -> ${mission.light?.[objIndex] ?? mission.time}`); }
     enemies.forEach(e => e.alive && damageEnemy(e, 999));
+    const cur = mission.objectives[objIndex];
+    if (cur?.type === "reach") { yawObject.position.x = cur.x; yawObject.position.z = cur.z + 1; }
     await wait(300);
   }
   log("  end of loop: state", gameState, "| obj", objIndex, "| wave", obj?.wave, "toSpawn", obj?.toSpawn?.length, "between", obj?.between?.toFixed(1), "| enemies", enemies.length, "| squad", squad.map(m => m.state).join(","), "| kia title", el("kiaTitle").textContent);

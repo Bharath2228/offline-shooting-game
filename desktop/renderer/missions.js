@@ -474,8 +474,173 @@ export const MISSIONS = [
     subtitle: "Batalik sector",
     sector: "Batalik sector",
     dateText: "July 1999",
-    available: false,
+    available: true,
     phase: 7,
+    seed: 7311,
+    time: "assault",
+    night: true,
+    // two spurs climbed in the dark; first light on the counter-attack, full day on the ridge
+    light: ["assault", "assault", "dawn", "day", "day"],
+    weather: { snow: 0.05, drift: 0.3, wind: [-1.6, 1.2] },
+    flares: { from: "objective", interval: [12, 19], first: 10, until: 2 },
+    loadout: [true, true, false, false],
+    squad: 3,
+    support: { artillery: 1 },
+    playerStart: { x: -12, z: 47, yaw: 0.25 },
+
+    // Wide, open ground: two spurs run north to the Khalubar ridgeline with a
+    // deep nala between them. You take the west spur; Bravo takes the east.
+    terrain: {
+      rise: 0.2, riseStart: 50, snowLine: 22,
+      features: [
+        { x: -20, z: 30, r: 11, h: 2.5 },   // west spur
+        { x: -20, z: 8, r: 12, h: 3.5 },
+        { x: -17, z: -14, r: 11, h: 3.5 },
+        { x: 20, z: 30, r: 11, h: 2.5 },    // east spur
+        { x: 20, z: 8, r: 12, h: 3.5 },
+        { x: 17, z: -14, r: 11, h: 3.5 },
+        { x: 0, z: 24, r: 13, h: -4 },      // the nala between them
+        { x: 0, z: 2, r: 14, h: -5 },
+        { x: 0, z: -18, r: 10, h: -2.5 },
+        { x: -13, z: -36, r: 12, h: 5 },    // Khalubar ridgeline
+        { x: 0, z: -38, r: 12, h: 6 },
+        { x: 13, z: -36, r: 12, h: 5 },
+        { x: -42, z: 0, r: 16, h: -4 },
+        { x: 42, z: 0, r: 16, h: -4 },
+      ],
+      flatten: [
+        { x: -12, z: 47, r: 6 },
+        { x: -20, z: 24, r: 5 },
+        { x: -19, z: 5, r: 7 },
+        { x: 19, z: 5, r: 7 },
+        { x: -12, z: -34, r: 6 },
+        { x: 0, z: -37, r: 7 },
+        { x: 12, z: -34, r: 6 },
+      ],
+    },
+
+    briefing: [
+      "July 1999, Batalik. Khalubar Ridge looks down on every approach in this sector, and the enemy has strung bunkers along it, each covering the next. A straight climb up the middle would be walking into all of them at once.",
+      "So the section splits. You lead Alpha up the west spur with Kilo-2; Bravo — Kilo-3 and Kilo-4 — goes up the east spur. Each clears its own spur in the dark, you both hold through the counter-attack at first light, then close on the bunker chain from either end and meet on the ridge. One fire mission is available (C). Regroup (T, down) brings Bravo back to you at any time.",
+    ],
+    note: "Your section and its route are fictional; the battle it is set in is not. Khalubar was taken by night attacks — the mission carries the fight on into the morning.",
+
+    stories: [
+      {
+        x: -24, z: 20, rot: 0.6,
+        items: [
+          { id: "ammo_box", dx: 0, dz: 0, rot: 0.3 },
+          { id: "pot_enamel_01", dx: 0.7, dz: 0.3, rot: 0 },
+          { id: "can_rusted", dx: -0.6, dz: 0.2, rot: 0.9, tilt: 1.5 },
+        ],
+        letter: {
+          dx: 0.1, dz: 0.8,
+          title: "A letter, never posted",
+          caption: "Folded small, in a breast pocket's shape.",
+          body: [
+            "Ama — the hills here are bigger than ours at home, and there are no trees on them at all. At night the stars are so close you could knock them down with a stick.",
+            "Tell Kanchha to mind his studies. When I come back in the winter I will bring him a proper watch.",
+            "Do not worry. We are all together here, and the officers are good men.",
+            "— Prem",
+          ],
+        },
+      },
+      {
+        x: 4, z: -42, rot: -0.2,
+        items: [
+          { id: "wooden_military_crate", dx: 0, dz: 0, rot: 0.1 },
+          { id: "vintage_radio_transceiver", dx: 0.8, dz: 0.2, rot: -0.5 },
+          { id: "metal_jerrycan_green", dx: -0.7, dz: 0.3, rot: 0.4 },
+        ],
+        letter: {
+          dx: 0.2, dz: 0.8, kind: "slate",
+          title: "A fire plan",
+          caption: "Chalked on the inside of a bunker's door.",
+          body: [
+            "Each bunker on the ridge is drawn as a small box, and from each a pair of lines fans out across the slopes below — onto the spurs, and onto the approaches to the next bunker along.",
+            "Nothing on either spur was out of reach of two of them at once.",
+          ],
+        },
+      },
+    ],
+
+    structures: [
+      { kind: "sandbagLine", x: -20, z: 22, w: 3.5, rot: 0.1 },
+      { kind: "bunker", x: -21, z: 3, w: 4, d: 2.4, h: 1.4 },
+      { kind: "sandbagLine", x: -16, z: 6, w: 5, rot: -0.3 },
+      { kind: "bunker", x: 21, z: 3, w: 4, d: 2.4, h: 1.4 },
+      { kind: "sandbagLine", x: 16, z: 6, w: 5, rot: 0.3 },
+      { kind: "bunker", x: -16, z: -36, w: 4, d: 2.4, h: 1.5 },
+      { kind: "bunker", x: -6, z: -38.5, w: 4, d: 2.4, h: 1.5 },
+      { kind: "bunker", x: 6, z: -38.5, w: 4, d: 2.4, h: 1.5 },
+      { kind: "bunker", x: 16, z: -36, w: 4, d: 2.4, h: 1.5 },
+      { kind: "sandbagLine", x: -11, z: -31, w: 6, rot: 0.15 },
+      { kind: "sandbagLine", x: 11, z: -31, w: 6, rot: -0.15 },
+    ],
+
+    objectives: [
+      {
+        type: "reach",
+        text: "Climb to the foot of the west spur",
+        x: -20, z: 25, radius: 4,
+        element: { mates: [1, 2], x: 19, z: 25, go: "Bravo moving. East spur.", arrive: "Bravo at the foot of the east spur." },
+      },
+      {
+        type: "clear",
+        text: "Clear both spur outposts — Bravo is on the east one",
+        x: -19, z: 4, radius: 10,
+        enemies: [
+          { type: "rifleman", x: -21, z: 1 },
+          { type: "rifleman", x: -16, z: 3.5 },
+          { type: "marksman", x: -24, z: -6 },
+          { type: "rifleman", x: 21, z: 1 },
+          { type: "rifleman", x: 17, z: 3 },
+        ],
+        leash: 6,
+        element: { mates: [1, 2], x: 18, z: 9, go: "Bravo going up. Watch your left, we'll watch ours.", arrive: "Bravo on the east outpost." },
+      },
+      {
+        type: "survive",
+        text: "First light — hold both spurs against the counter-attack",
+        spawns: [
+          { x: -14, z: -28 }, { x: 14, z: -28 }, { x: 0, z: -24 }, { x: -30, z: -20 }, { x: 30, z: -20 },
+        ],
+        waves: [
+          ["rifleman", "rifleman", "charger", "rifleman", "charger"],
+          ["rifleman", "heavy", "charger", "rifleman", "marksman", "charger"],
+        ],
+        element: { mates: [1, 2], x: 19, z: 3, go: "Bravo digging in on the east spur.", arrive: "Bravo set. We have the east side." },
+      },
+      {
+        type: "clear",
+        text: "Clear the bunker chain on Khalubar Ridge",
+        x: 0, z: -37, radius: 20,
+        enemies: [
+          { type: "rifleman", x: -16, z: -38.5 },
+          { type: "heavy", x: -6, z: -41 },
+          { type: "rifleman", x: -10, z: -33.5 },
+          { type: "heavy", x: 6, z: -41 },
+          { type: "rifleman", x: 10, z: -33.5 },
+          { type: "rifleman", x: 16, z: -38.5 },
+          { type: "marksman", x: 0, z: -46 },
+          { type: "charger", x: -2, z: -36 },
+        ],
+        leash: 6,
+        element: { mates: [1, 2], x: 15, z: -27, go: "Bravo moving on the eastern bunkers. Don't shoot us coming the other way!", arrive: "Bravo on the ridge, east end." },
+      },
+      {
+        type: "reach",
+        text: "Link up with Bravo on the ridge",
+        x: 0, z: -35, radius: 5,
+        element: { mates: [1, 2], x: 3, z: -34, go: "Bravo coming to you along the top.", arrive: "Bravo here. Ridge is ours." },
+      },
+    ],
+
+    debrief: [
+      "Khalubar Ridge dominates the Batalik sector. In early July 1999, 1/11 Gorkha Rifles, commanded by Colonel Lalit Rai, attacked along its ridgeline against a chain of positions sited to cover one another.",
+      "On the night of 2–3 July, Lieutenant Manoj Kumar Pandey led his platoon against those bunkers. Wounded more than once, he kept going and cleared positions in turn, and was killed at the last of them. He was awarded the Param Vir Chakra posthumously.",
+      "The ground his platoon took gave the battalion a firm base, and Khalubar was secured within days. It was one of the last major heights in Batalik to be retaken, and the fighting in the sector turned decisively after it.",
+    ],
   },
   {
     id: "point4875",
