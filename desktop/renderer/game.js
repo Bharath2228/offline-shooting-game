@@ -6,6 +6,7 @@ import { OutputPass } from "./vendor/postprocessing/OutputPass.js";
 import { MISSIONS } from "./missions.js";
 import { buildTerrain } from "./terrain.js";
 import { makeSandbagGeometry, makeStoneGeometries, loadBoulders } from "./props.js";
+import { loadViewmodel, loadSoldier, bakeRifle } from "./characters.js";
 
 /* ============================================================
    OPERATION SENTINEL — Offline 3D Tactical Outpost Defense
@@ -482,7 +483,7 @@ viewport.appendChild(renderer.domElement);
 const scene = new THREE.Scene();
 scene.fog = new THREE.FogExp2(0x1c2436, 0.0075);
 
-const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 500);
+const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.03, 500);
 
 // post-processing: subtle filmic bloom for muzzle flashes, moonlight and the camp fire
 const composer = new EffectComposer(renderer);
@@ -701,9 +702,16 @@ const sandbagGeo = makeSandbagGeometry();
 const stoneGeos = makeStoneGeometries(makeRng(77), 5);
 
 let boulderDefs = [];
-const assetsReady = loadBoulders(["moon_rock_02", "moon_rock_03", "moon_rock_06", "moon_rock_07"])
-  .then(b => { boulderDefs = b; })
-  .catch(err => console.warn("[props] boulders failed to load", err));
+let SOLDIER = null;
+const assetsReady = Promise.all([
+  loadBoulders(["moon_rock_02", "moon_rock_03", "moon_rock_06", "moon_rock_07"])
+    .then(b => { boulderDefs = b; })
+    .catch(err => console.warn("[props] boulders failed to load", err)),
+  // (viewmodelReady is declared further down; it is only touched once this resolves)
+  loadSoldier()
+    .then(f => viewmodelReady.then(() => { if (VM.rifle) f.setRifle(VM.rifle); SOLDIER = f; }))
+    .catch(err => console.warn("[enemy] soldier model failed to load", err)),
+]);
 
 let terrain = null;
 function groundY(x, z) { return terrain ? terrain.heightAt(x, z) : 0; }
@@ -1054,8 +1062,149 @@ const gunMat = new THREE.MeshStandardMaterial({ color: 0x1b1d19, roughness: 0.6,
 const gunAccentMat = new THREE.MeshStandardMaterial({ color: 0x3a3a34, roughness: 0.7 });
 const gunHandMat = new THREE.MeshStandardMaterial({ color: 0x8a6a4a, roughness: 0.8 });
 const gunSightMat = new THREE.MeshStandardMaterial({ color: 0x0a0a0a, roughness: 0.4, metalness: 0.5 });
+// Real animated arms + rifle replace the box gun once loaded. Offsets put the
+// model's own camera-space framing under gunGroup (hip / ADS handled there).
+const VM = { model: null, holder: new THREE.Group(), mixer: null, actions: {}, current: null,
+  adsPos: new THREE.Vector3(), adsQuat: new THREE.Quaternion() };
+const VM_TUNE = (() => {
+  const q = new URLSearchParams(location.search).get("vm");
+  const v = q ? q.split(",").map(Number) : [];
+  return { x: v[0] ?? 0, y: v[1] ?? 0, z: v[2] ?? 0, s: v[3] ?? 1, ry: v[4] ?? 0 };
+})();
+const viewmodelReady = loadViewmodel().then(({ root, clips }) => {
+  VM.model = root;
+  VM.holder.add(root);
+  VM.mixer = new THREE.AnimationMixer(root);
+  for (const [name, clip] of Object.entries(clips)) {
+    const a = VM.mixer.clipAction(clip);
+    a.setLoop(THREE.LoopOnce, 1);
+    a.clampWhenFinished = true;
+    VM.actions[name] = a;
+  }
+  solveAdsPose();
+  // bake at the firing pose, before any other animation plays
+  { const a = VM.actions.Fire_single; a.reset().play(); VM.mixer.update(0); VM.rifle = bakeRifle(root); a.stop(); }
+  if (new URLSearchParams(location.search).get("test") === "vmposes") {
+    const bone = VM.model.getObjectByName("wpn_body_068");
+    for (const [n, t] of [["Fire_single", 0], ["Fire_single", 1], ["Put_in", 1], ["Reload_t", 1], ["Reload_f", 1], ["Fire_mode_select", 1], ["Fire_mode_select", 0]]) {
+      const act = VM.actions[n]; VM.mixer.stopAllAction(); act.reset().play(); act.time = t * act.getClip().duration; act.paused = true; VM.mixer.update(0);
+      VM.model.updateMatrixWorld(true);
+      const p = new THREE.Vector3().setFromMatrixPosition(bone.matrixWorld); VM.holder.worldToLocal(p);
+      console.warn("[vm]", n, t, p.toArray().map(x => x.toFixed(4)).join(","));
+    }
+    VM.mixer.stopAllAction();
+  }
+  // every one-shot animation settles back into the firing pose (frame 0 of
+  // Fire_single), which is the pose the ADS solve was made for
+  VM.mixer.addEventListener("finished", ev => {
+    if (ev.action !== VM.actions.Fire_single) vmRest(ev.action);
+  });
+  buildGunMesh();
+  vmPlay("Put_in");
+}).catch(err => console.error("viewmodel failed to load", err));
+
+// Find the rifle's sight line in holder space at the rest pose and solve the
+// transform that lays it along the camera's view axis (-Z through the centre).
+function solveAdsPose() {
+  const a = VM.actions.Fire_single;
+  a.reset().play(); VM.mixer.update(0);
+  VM.holder.updateMatrixWorld(true);
+  const toHolder = new THREE.Matrix4().copy(VM.holder.matrixWorld).invert();
+  const pts = [];
+  const v = new THREE.Vector3();
+  VM.model.traverse(o => {
+    if (!o.isSkinnedMesh || !/aks74u/.test(o.material.name)) return;
+    const pos = o.geometry.attributes.position;
+    const step = Math.max(1, Math.floor(pos.count / 6000));
+    for (let i = 0; i < pos.count; i += step) {
+      v.fromBufferAttribute(pos, i);
+      o.applyBoneTransform(i, v);
+      v.applyMatrix4(o.matrixWorld).applyMatrix4(toHolder);
+      pts.push(v.clone());
+    }
+  });
+  // the weapon bone's axes give the true bore line (-Z) and up (+Y)
+  const bone = VM.model.getObjectByName("wpn_body_068");
+  let boneF = null, boneU = null;
+  if (bone) {
+    const m = new THREE.Matrix4().multiplyMatrices(toHolder, bone.matrixWorld);
+    const ex = new THREE.Vector3(), ey = new THREE.Vector3(), ez = new THREE.Vector3();
+    m.extractBasis(ex, ey, ez);
+    boneF = ez.normalize().negate();
+    boneU = ey.normalize();
+  }
+  a.stop();
+  if (pts.length < 50) { console.warn("ADS solve: rifle mesh not found"); return; }
+
+  // fallback when the bone is missing: principal axis of the rifle's vertices
+  const c = pts.reduce((m, p) => m.add(p), new THREE.Vector3()).divideScalar(pts.length);
+  const cov = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+  for (const p of pts) {
+    const d = [p.x - c.x, p.y - c.y, p.z - c.z];
+    for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) cov[i][j] += d[i] * d[j];
+  }
+  let f = new THREE.Vector3(0, 0, -1);
+  for (let k = 0; k < 40; k++) {
+    f.set(cov[0][0] * f.x + cov[0][1] * f.y + cov[0][2] * f.z,
+          cov[1][0] * f.x + cov[1][1] * f.y + cov[1][2] * f.z,
+          cov[2][0] * f.x + cov[2][1] * f.y + cov[2][2] * f.z).normalize();
+  }
+  if (f.z > 0) f.negate(); // muzzle points away from the eye
+  // "up" = across the barrel, toward the side the sights are on: the magazine
+  // and grip hang far below the bore, the sights stand only a little above it
+  const r0 = new THREE.Vector3().crossVectors(f, new THREE.Vector3(0, 1, 0)).normalize();
+  let u = new THREE.Vector3().crossVectors(r0, f).normalize();
+  let lo = Infinity, hi = -Infinity;
+  for (const p of pts) { const h = v.subVectors(p, c).dot(u); lo = Math.min(lo, h); hi = Math.max(hi, h); }
+  if (hi > -lo) u.negate();
+  if (boneF) { f = boneF; u = boneU; }
+  const r = new THREE.Vector3().crossVectors(f, u).normalize();
+  u.crossVectors(r, f).normalize();
+
+  // front sight tip: highest point in the front 18% of the rifle
+  let fmin = Infinity, fmax = -Infinity;
+  for (const p of pts) { const t = v.subVectors(p, c).dot(f); fmin = Math.min(fmin, t); fmax = Math.max(fmax, t); }
+  let tip = null, best = -Infinity;
+  for (const p of pts) {
+    v.subVectors(p, c);
+    if (v.dot(f) < fmax - (fmax - fmin) * 0.18) continue;
+    const h = v.dot(u);
+    if (h > best) { best = h; tip = p; }
+  }
+
+  // rotation taking (r, u, -f) onto camera (x, y, z)
+  const basis = new THREE.Matrix4().makeBasis(r, u, f.clone().negate());
+  VM.adsQuat.setFromRotationMatrix(basis).invert();
+  const tipR = tip.clone().applyQuaternion(VM.adsQuat);
+  // the found tip is the top of the front-sight hood; these trims (measured from
+  // snapshots) put the post and rear notch on the line of sight
+  VM.adsPos.set(-tipR.x - 0.0052 + VM_TUNE.x, -tipR.y + 0.0056 + VM_TUNE.y, -VM_ADS_SIGHT_Z - tipR.z + VM_TUNE.z);
+}
+const VM_ADS_SIGHT_Z = 0.42; // front sight distance from the eye when aimed
+
+function vmRest(from) {
+  const rest = VM.actions.Fire_single;
+  rest.reset();
+  rest.paused = true;
+  rest.time = 0;
+  rest.play();
+  if (from) rest.crossFadeFrom(from, 0.18, false);
+  VM.current = rest;
+}
+
+function vmPlay(name, duration = 0) {
+  const a = VM.actions[name];
+  if (!a) return;
+  VM.mixer.stopAllAction();
+  a.reset();
+  a.timeScale = duration > 0 ? a.getClip().duration / duration : 1;
+  a.play();
+  VM.current = a;
+}
+
 function buildGunMesh() {
   while (gunGroup.children.length) gunGroup.remove(gunGroup.children[0]);
+  if (VM.model) { gunGroup.add(VM.holder); return; }
 
   const receiver = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.1, 0.46), gunMat);
   receiver.position.set(0, 0, -0.08);
@@ -1371,7 +1520,8 @@ function fire(w, dt) {
   player.recoilYaw += rand(-def.recoilKick * 0.3, def.recoilKick * 0.3) * mods.recoil;
   screenShake = Math.min(screenShake + def.recoilKick * 20, 1.2);
 
-  gunGroup.position.z += 0.06;
+  gunGroup.position.z += VM.model ? 0.018 : 0.06;
+  vmPlay("Fire_single", Math.min(0.3, def.fireRate / 1000 * 1.6));
 }
 
 function damageFalloff(def, traveled) {
@@ -1385,13 +1535,17 @@ function tryReload() {
   const w = currentWeapon();
   if (w.reloading || w.ammo >= w.def.magSize || w.reserve <= 0) return;
   w.reloading = true; w.reloadT = 0;
+  w.reloadDur = w.def.reloadTime * (w.ammo > 0 ? 1 : 1.45);
   Audio_.reloadSound();
+  // tactical reload keeps the round in the chamber; from empty the bolt is worked too
+  vmPlay(w.ammo > 0 ? "Reload_t" : "Reload_f", w.reloadDur / 1000);
 }
 function switchWeapon(idx) {
   if (idx < 0 || idx >= player.weapons.length || !player.unlocked[idx] || idx === player.weaponIndex) return;
   const w = currentWeapon();
   w.reloading = false; w.reloadT = 0;
   player.weaponIndex = idx;
+  vmPlay("Put_in", 0.6);
 }
 
 //////////////////////// STANCE / AIM MODIFIERS ////////////////////////
@@ -1576,7 +1730,17 @@ const ENEMY_TYPES = {
 let enemies = [];
 const laserMat = new THREE.LineBasicMaterial({ color: 0xff3333, transparent: true, opacity: 0.7, fog: false });
 
-function buildEnemyMesh(t) {
+const ENEMY_TINT = { rifleman: null, charger: 0xc9bca4, heavy: 0x8c8478, marksman: 0xa9a49a };
+function buildEnemyMesh(t, typeName) {
+  if (SOLDIER) {
+    const inst = SOLDIER.make({ height: t.height, tint: ENEMY_TINT[typeName] ?? null });
+    const actions = {};
+    for (const [name, clip] of Object.entries(SOLDIER.clips)) actions[name] = inst.mixer.clipAction(clip);
+    const death = actions.rifle_death_from_front_headshot;
+    if (death) { death.setLoop(THREE.LoopOnce, 1); death.clampWhenFinished = true; }
+    inst.mixer.setTime(Math.random() * 2);
+    return { group: inst.group, bodyMat: inst.mats[0], mixer: inst.mixer, actions };
+  }
   const group = new THREE.Group();
   const mat = new THREE.MeshStandardMaterial({ color: t.color, roughness: 0.9 });
   const darkMat = new THREE.MeshStandardMaterial({ color: 0x15140f, roughness: 0.8 });
@@ -1656,7 +1820,7 @@ function updateHpSprite(hpUI, pct) {
 function spawnEnemy(typeName, opts = {}) {
   const t = ENEMY_TYPES[typeName];
   const m = opts.x !== undefined ? opts : choice(spawnMarkers);
-  const { group, bodyMat } = buildEnemyMesh(t);
+  const { group, bodyMat, mixer = null, actions = null } = buildEnemyMesh(t, typeName);
   group.position.set(m.x, groundY(m.x, m.z), m.z);
   scene.add(group);
 
@@ -1678,6 +1842,7 @@ function spawnEnemy(typeName, opts = {}) {
     lastFire: performance.now() + rand(0, 600),
     telegraphing: false, telegraphT: 0, laser,
     hitFlash: 0,
+    mixer, actions, anim: null, lastX: m.x, lastZ: m.z,
     anchor: opts.anchor || null, leash: opts.leash || 0, tag: opts.tag ?? null,
   });
 }
@@ -1695,8 +1860,16 @@ function damageEnemy(e, dmg) {
     kills++;
     stats.kills++;
     maybeDropPickup(e.group.position.x, e.group.position.z);
-    scene.remove(e.group);
     if (e.laser) scene.remove(e.laser);
+    if (e.mixer && e.actions.rifle_death_from_front_headshot) {
+      e.hpUI.spr.visible = false;
+      e.bodyMat.emissive.setHex(0x000000);
+      setEnemyAnim(e, "rifle_death_from_front_headshot", 0.12);
+      corpses.push({ group: e.group, mixer: e.mixer, t: 0 });
+      if (corpses.length > 12) scene.remove(corpses.shift().group);
+    } else {
+      scene.remove(e.group);
+    }
   }
 }
 
@@ -1748,6 +1921,50 @@ function shootAtPlayer(e, t) {
   Audio_.weaponFire("enemyRifle", { vol: 0.55, thump: { freq: 140, decay: 0.1, vol: 0.18, punch: 0.8 } });
 }
 
+let corpses = [];
+const DEBUG_ENEMY_YAW = Number(new URLSearchParams(location.search).get("enemyYaw") || 0);
+function setEnemyAnim(e, name, fade = 0.25, timeScale = 1) {
+  const a = e.actions[name];
+  if (!a) return;
+  a.timeScale = timeScale;
+  if (e.anim === name) return;
+  const prev = e.anim ? e.actions[e.anim] : null;
+  a.reset().setEffectiveWeight(1).fadeIn(fade).play();
+  if (prev) prev.fadeOut(fade);
+  e.anim = name;
+}
+
+// pick a clip from how the soldier actually moved this frame, relative to
+// the way he is facing (always toward the player)
+function animateEnemy(e, dt, hasLOS) {
+  if (!e.mixer) return;
+  const mx = e.group.position.x - e.lastX, mz = e.group.position.z - e.lastZ;
+  e.lastX = e.group.position.x; e.lastZ = e.group.position.z;
+  const speed = Math.hypot(mx, mz) / Math.max(dt, 1e-4);
+  e.moveSpeed = lerp(e.moveSpeed ?? 0, speed, Math.min(1, dt * 8));
+  if (e.moveSpeed > 0.6) {
+    const yaw = e.group.rotation.y;
+    const fwd = (mx * Math.sin(yaw) + mz * Math.cos(yaw));
+    const side = (mx * Math.cos(yaw) - mz * Math.sin(yaw));
+    let clip;
+    if (Math.abs(fwd) >= Math.abs(side) * 0.6) clip = fwd >= 0 ? "rifle_run_forward" : "rifle_run_backward";
+    else clip = side >= 0 ? "rifle_run_left" : "rifle_run_right";
+    setEnemyAnim(e, clip, 0.2, clamp(e.moveSpeed / 4.2, 0.55, 1.4));
+  } else {
+    setEnemyAnim(e, hasLOS ? "rifle_idle_aiming" : "rifle_idle", 0.3);
+  }
+  e.mixer.update(dt);
+}
+
+function updateCorpses(dt) {
+  for (let i = corpses.length - 1; i >= 0; i--) {
+    const c = corpses[i];
+    c.t += dt;
+    if (c.t < 4) c.mixer.update(dt);
+    if (c.t > 25) { scene.remove(c.group); corpses.splice(i, 1); }
+  }
+}
+
 function updateEnemies(dt) {
   const now = performance.now();
   const playerPos2 = { x: yawObject.position.x, z: yawObject.position.z };
@@ -1757,7 +1974,7 @@ function updateEnemies(dt) {
     const dx = playerPos2.x - e.group.position.x, dz = playerPos2.z - e.group.position.z;
     const d = Math.hypot(dx, dz) || 1;
     const angle = Math.atan2(dx, dz);
-    e.group.rotation.y = angle;
+    e.group.rotation.y = angle + DEBUG_ENEMY_YAW;
 
     const eyePos = new THREE.Vector3(e.group.position.x, e.group.position.y + t.height * 0.75, e.group.position.z);
     const playerEye = playerHead.clone();
@@ -1848,7 +2065,8 @@ function updateEnemies(dt) {
     e.group.position.z = clamp(e.group.position.z, -ARENA_HALF + 2, ARENA_HALF - 2);
     e.group.position.y = groundY(e.group.position.x, e.group.position.z);
 
-    if (e.hitFlash > 0) { e.hitFlash -= dt; e.bodyMat.emissive.setHex(0x888888); }
+    animateEnemy(e, dt, hasLOS);
+    if (e.hitFlash > 0) { e.hitFlash -= dt; e.bodyMat.emissive.setHex(e.mixer ? 0x3a3a3a : 0x888888); }
     else e.bodyMat.emissive.setHex(0x000000);
 
     const hpPct = clamp(e.hp / e.maxHp, 0, 1);
@@ -2276,7 +2494,7 @@ function updateHUD() {
   el("weaponName").textContent = w.def.name;
   el("ammoMag").textContent = w.ammo;
   el("ammoReserve").textContent = w.reserve;
-  el("reloadFill").style.width = w.reloading ? `${(w.reloadT / w.def.reloadTime) * 100}%` : "0%";
+  el("reloadFill").style.width = w.reloading ? `${(w.reloadT / (w.reloadDur || w.def.reloadTime)) * 100}%` : "0%";
   el("lowAmmoWarn").classList.toggle("hidden", !(w.ammo === 0 && !w.reloading));
 
   const slotsEl = el("weaponSlots");
@@ -2336,6 +2554,7 @@ function clearSceneDynamics() {
   blastLight.intensity = 0;
   enemies.forEach(e => { scene.remove(e.group); if (e.laser) scene.remove(e.laser); });
   enemies = [];
+  corpses.forEach(c => scene.remove(c.group)); corpses = [];
   pickups.forEach(p => scene.remove(p.mesh));
   pickups = [];
   tracers.forEach(t => scene.remove(t.line)); tracers = [];
@@ -2539,6 +2758,7 @@ const MOUSE_SENS = 0.0022;
 const HIP_POS = new THREE.Vector3(0.28, -0.26, -0.55);
 const ADS_POS = new THREE.Vector3(0, -0.075, -0.4);
 const _leanProbe = new THREE.Vector3();
+const _zero3 = new THREE.Vector3(), _identQ = new THREE.Quaternion();
 
 // how far the player can lean before the camera would poke into cover
 function leanClearance(side) {
@@ -2686,7 +2906,7 @@ function updatePlayer(dt) {
   const cw = currentWeapon();
   if (cw.reloading) {
     cw.reloadT += dt * 1000;
-    if (cw.reloadT >= cw.def.reloadTime) {
+    if (cw.reloadT >= (cw.reloadDur || cw.def.reloadTime)) {
       const need = cw.def.magSize - cw.ammo;
       const take = Math.min(need, cw.reserve);
       cw.ammo += take; cw.reserve -= take;
@@ -2704,6 +2924,12 @@ function updatePlayer(dt) {
   }
 
   // viewmodel: hip to sights; the fire kick pushes z back and recovers
+  if (VM.model) {
+    HIP_POS.set(0, 0, 0); ADS_POS.set(0, 0, 0);
+    const e = player.ads * player.ads * (3 - 2 * player.ads);
+    VM.holder.position.lerpVectors(_zero3, VM.adsPos, e);
+    VM.holder.quaternion.slerpQuaternions(_identQ, VM.adsQuat, e);
+  }
   const kick = gunGroup.position.z - lerp(HIP_POS.z, ADS_POS.z, player.adsPrev ?? player.ads);
   gunGroup.position.x = lerp(HIP_POS.x, ADS_POS.x, player.ads);
   gunGroup.position.y = lerp(HIP_POS.y, ADS_POS.y, player.ads) - (player.stance === "prone" ? 0.03 : 0);
@@ -2729,7 +2955,9 @@ function update(dt) {
     }
   }
 
+  if (VM.mixer) VM.mixer.update(dt);
   updateEnemies(dt);
+  updateCorpses(dt);
   updateGrenades(dt);
   updatePickups(dt);
   if (mode === "campaign") {
@@ -2807,6 +3035,23 @@ if (SNAP.get("snapshot")) {
     if (pose.includes("prone")) Input.pressed.KeyZ = true;
     if (pose.includes("leanR")) Input.keys.KeyE = true;
     if (pose.includes("supp")) setInterval(() => { player.supp = 0.85; }, 100);
+    if (pose.includes("nosupp")) setInterval(() => { player.supp = 0; }, 16);
+    if (pose.includes("close")) {
+      const px = yawObject.position.x, pz = yawObject.position.z;
+      player.invuln = 999; setInterval(() => { player.health = player.maxHealth; }, 200);
+      spawnEnemy("rifleman", { x: px - 0.6, z: pz - 5.6, anchor: { x: px - 0.6, z: pz - 5.6 }, leash: 0.01 });
+      spawnEnemy("heavy", { x: px + 2.6, z: pz - 7.5, anchor: { x: px + 2.6, z: pz - 7.5 }, leash: 0.01 });
+    }
+    if (pose.includes("spawn")) {
+      const px = yawObject.position.x, pz = yawObject.position.z;
+      player.invuln = 999; setInterval(() => { player.health = player.maxHealth; }, 200);
+      spawnEnemy("rifleman", { x: px - 2.5, z: pz - 9, anchor: { x: px - 2.5, z: pz - 9 }, leash: 0.01 });
+      spawnEnemy("heavy", { x: px + 3.5, z: pz - 13, anchor: { x: px + 3.5, z: pz - 13 }, leash: 0.01 });
+      spawnEnemy("marksman", { x: px - 7, z: pz - 16 });
+      spawnEnemy("rifleman", { x: px + 7, z: pz - 10, anchor: { x: px + 7, z: pz - 10 }, leash: 0.01 });
+      const victim = enemies[enemies.length - 1];
+      setTimeout(() => damageEnemy(victim, 999), Number(SNAP.get("killAt") || 1500));
+    }
     if (pose.includes("blast")) setTimeout(() => {
       const f = new THREE.Vector3(Math.sin(player.yaw), 0, Math.cos(player.yaw)).multiplyScalar(-14);
       const at = new THREE.Vector3(yawObject.position.x + f.x, 0, yawObject.position.z + f.z);

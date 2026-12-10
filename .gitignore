@@ -7,3 +7,6 @@ Thumbs.db
 desktop/node_modules/
 desktop/dist/
 desktop/out/
+
+# Sketchfab Standard licence: usable in the game, not for redistribution as raw files
+desktop/renderer/models/soldier/

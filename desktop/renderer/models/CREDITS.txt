@@ -1,0 +1,18 @@
+3D model credits
+================
+
+models/fps_aks74u/  (first-person arms + rifle; also baked into the enemy soldiers' rifle)
+  "Animated AKs-74u" by Vlasov Daniil (https://sketchfab.com/dan741vlasov)
+  https://sketchfab.com/3d-models/animated-aks-74u-34220aaa62e44b34b7d5ac30701f2b5f
+  Licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
+  Changes: arm textures downscaled to 1024x2048.
+
+models/soldier/  (enemy soldier)
+  "Henry - Mercenary Soldier (Tomb Survivors)" by bbbaby999 (https://sketchfab.com/aspilizinhosolol)
+  https://sketchfab.com/3d-models/henry-mercenary-soldier-tomb-survivors-d72b961a74cc4a298cb6be1da2375dda
+  Sketchfab Standard licence (https://sketchfab.com/licenses)
+
+models/rocks/  (boulders)
+  Poly Haven (https://polyhaven.com), CC0.
+
+Each model folder also contains the licence.txt it was downloaded with.
