@@ -1256,8 +1256,8 @@ const player = {
   alive: true, invuln: 0,
   crouching: false, bobPhase: 0, footstepT: 0,
   timeSinceDamage: 999,
-  stance: "stand", lean: 0, leanRoll: 0, ads: 0, supp: 0, grenades: 2,
-  swayT: 0, bipod: false, moving: false, eyeH: 1.7,
+  stance: "stand", lean: 0, leanRoll: 0, ads: 0, supp: 0, grenades: 2, blind: 0,
+  swayT: 0, bipod: false, moving: false, eyeH: 1.7, gunKick: 0,
 };
 // where enemies actually see the player: the camera, so leaning/standing exposes you
 const playerHead = new THREE.Vector3();
@@ -1271,7 +1271,7 @@ function initPlayer(start = { x: 0, z: 8, yaw: 0 }, loadout = [true, true, false
   player.alive = true; player.invuln = 0; player.crouching = false;
   player.timeSinceDamage = 999;
   player.stance = "stand"; player.lean = 0; player.leanRoll = 0; player.ads = 0; player.supp = 0;
-  player.grenades = 2; player.bipod = false;
+  player.grenades = 2; player.bipod = false; player.blind = 0;
   camera.position.set(0, 0, 0);
   player.recoilPitch = 0; player.recoilYaw = 0;
   player.weapons = WEAPONS.map(def => ({
@@ -1454,13 +1454,16 @@ function fire(w, dt) {
   w.ammo--;
 
   const mods = aimModifiers(def);
-  const spread = clamp(def.spreadBase + w.heat, def.spreadBase, def.spreadMax) * mods.spread;
+  const blind = player.blind > 0.5;
+  const spread = clamp(def.spreadBase + w.heat, def.spreadBase, def.spreadMax) * mods.spread * (blind ? 4 : 1);
   w.heat = clamp(w.heat + def.spreadPerShot * mods.recoil, 0, def.spreadMax - def.spreadBase);
 
   Audio_.weaponFire(def.id, { vol: def.fireVol, thump: def.sound });
 
   camera.getWorldPosition(_origin);
   camera.getWorldDirection(_fwd);
+  // blind fire: the rifle is held up over the cover, so rounds leave from there
+  if (blind) _origin.y += BLIND_RAISE;
   _right.crossVectors(_fwd, _up).normalize();
   const upv = new THREE.Vector3().crossVectors(_right, _fwd).normalize();
 
@@ -1501,6 +1504,7 @@ function fire(w, dt) {
     }
     pierceLeft = localPierce;
     if (didHitEnemy) anyHit = true;
+    suppressEnemies(_origin, _dir, endDist);
 
     const endPoint = new THREE.Vector3().copy(_origin).addScaledVector(_dir, endDist);
     spawnTracer(_origin, endPoint, def.tracerColor);
@@ -1516,13 +1520,28 @@ function fire(w, dt) {
   muzzleFlashTimer = 0.05;
   muzzleLight.position.copy(_origin).addScaledVector(_fwd, 0.4);
 
-  player.recoilPitch += def.recoilKick * mods.recoil;
-  player.recoilYaw += rand(-def.recoilKick * 0.3, def.recoilKick * 0.3) * mods.recoil;
+  const kickMul = mods.recoil * (blind ? 0.3 : 1); // blind fire kicks the arms, not the view
+  player.recoilPitch += def.recoilKick * kickMul;
+  player.recoilYaw += rand(-def.recoilKick * 0.3, def.recoilKick * 0.3) * kickMul;
   screenShake = Math.min(screenShake + def.recoilKick * 20, 1.2);
 
-  gunGroup.position.z += VM.model ? 0.018 : 0.06;
+  player.gunKick += VM.model ? 0.018 : 0.06;
   vmPlay("Fire_single", Math.min(0.3, def.fireRate / 1000 * 1.6));
 }
+
+// Rounds cracking past an enemy make him duck: he holds fire for a moment.
+const ENEMY_SUPPRESS_RADIUS = 2.2;
+function suppressEnemies(origin, dir, len) {
+  for (const e of enemies) {
+    if (!e.alive) continue;
+    _sv.set(e.group.position.x, e.group.position.y + e.type.height * 0.6, e.group.position.z).sub(origin);
+    const t = _sv.dot(dir);
+    if (t < 0 || t > len + 1.5) continue;
+    const miss = _sv.addScaledVector(dir, -t).length();
+    if (miss < ENEMY_SUPPRESS_RADIUS) e.suppressed = Math.max(e.suppressed || 0, 0.9 + (1 - miss / ENEMY_SUPPRESS_RADIUS) * 0.8);
+  }
+}
+const _sv = new THREE.Vector3();
 
 function damageFalloff(def, traveled) {
   if (traveled <= def.falloffStart) return 1;
@@ -1826,6 +1845,7 @@ function spawnEnemy(typeName, opts = {}) {
 
   const hpUI = makeHpSprite();
   hpUI.spr.position.set(0, t.height + 0.35, 0);
+  hpUI.spr.visible = !SOLDIER; // real soldiers show damage by flinching, not a health bar
   group.add(hpUI.spr);
 
   let laser = null;
@@ -1850,6 +1870,8 @@ function spawnEnemy(typeName, opts = {}) {
 function damageEnemy(e, dmg) {
   e.hp -= dmg;
   e.hitFlash = 0.08;
+  e.flinch = Math.min(1, (e.flinch || 0) + 0.45 + dmg / 80);
+  e.flinchSide = Math.random() < 0.5 ? -1 : 1;
   Audio_.hitSound(dmg > 30);
   showHitmarker();
   if (e.hp <= 0 && e.alive) {
@@ -1954,6 +1976,13 @@ function animateEnemy(e, dt, hasLOS) {
     setEnemyAnim(e, hasLOS ? "rifle_idle_aiming" : "rifle_idle", 0.3);
   }
   e.mixer.update(dt);
+  // hit reaction layered over the animation: the torso snaps back and twists
+  if (e.flinch > 0) {
+    if (!e.spine) e.spine = e.group.getObjectByName("Spine_9") || e.group;
+    e.spine.rotation.x -= e.flinch * 0.32;
+    e.spine.rotation.z += e.flinch * 0.12 * e.flinchSide;
+    e.flinch = Math.max(0, e.flinch - dt * 3.2);
+  }
 }
 
 function updateCorpses(dt) {
@@ -2001,7 +2030,9 @@ function updateEnemies(dt) {
         e.group.position.z -= (dz / d) * t.speed * 0.6 * dt;
       }
 
-      if (hasLOS && d <= t.range && player.alive) {
+      const pinned = (e.suppressed || 0) > 0 || (e.flinch || 0) > 0.4;
+      if (pinned && e.telegraphing) { e.telegraphing = false; e.laser.visible = false; }
+      if (hasLOS && d <= t.range && player.alive && !pinned) {
         if (t.telegraph) {
           if (!e.telegraphing && now - e.lastFire > t.fireRate) { e.telegraphing = true; e.telegraphT = 0; e.laser.visible = true; }
           if (e.telegraphing) {
@@ -2065,6 +2096,7 @@ function updateEnemies(dt) {
     e.group.position.z = clamp(e.group.position.z, -ARENA_HALF + 2, ARENA_HALF - 2);
     e.group.position.y = groundY(e.group.position.x, e.group.position.z);
 
+    if (e.suppressed > 0) e.suppressed -= dt;
     animateEnemy(e, dt, hasLOS);
     if (e.hitFlash > 0) { e.hitFlash -= dt; e.bodyMat.emissive.setHex(e.mixer ? 0x3a3a3a : 0x888888); }
     else e.bodyMat.emissive.setHex(0x000000);
@@ -2512,12 +2544,12 @@ function updateHUD() {
   const intensity = Math.max(vignetteFlash * 140, lowHp > 0.6 ? (lowHp - 0.6) * 300 : 0);
   el("vignette").style.boxShadow = `inset 0 0 ${120 + intensity}px ${30 + intensity * 0.3}px rgba(180,0,0,${clamp(intensity / 140, 0, 0.55)})`;
 
-  el("hudStance").textContent = player.bipod ? "PRONE · BIPOD" : { stand: "STANDING", crouch: "CROUCHED", prone: "PRONE" }[player.stance];
+  el("hudStance").textContent = player.blind > 0.5 ? "BLIND FIRE" : player.bipod ? "PRONE · BIPOD" : { stand: "STANDING", crouch: "CROUCHED", prone: "PRONE" }[player.stance];
   el("hudGrenades").textContent = "GRENADES " + player.grenades;
   el("suppression").style.opacity = clamp(player.supp * 1.1, 0, 0.9).toFixed(3);
 
   const ch = el("crosshair");
-  ch.style.opacity = (1 - player.ads).toFixed(3);
+  ch.style.opacity = ((1 - player.ads) * (1 - player.blind)).toFixed(3);
   const spreadPx = (20 + (w.heat / w.def.spreadMax) * 40) * (0.6 + 0.4 * (aimModifiers(w.def).spread));
   ch.querySelector(".ch-top").style.top = -(spreadPx + 8) + "px";
   ch.querySelector(".ch-bottom").style.top = spreadPx + "px";
@@ -2755,6 +2787,7 @@ loadBest();
 
 //////////////////////// PLAYER UPDATE ////////////////////////
 const MOUSE_SENS = 0.0022;
+const BLIND_RAISE = 0.6; // how far above the crouched eye the rifle is held when blind-firing
 const HIP_POS = new THREE.Vector3(0.28, -0.26, -0.55);
 const ADS_POS = new THREE.Vector3(0, -0.075, -0.4);
 const _leanProbe = new THREE.Vector3();
@@ -2807,7 +2840,10 @@ function updatePlayer(dt) {
   const st = STANCE[player.stance];
 
   const sprinting = wantSprintKey && moving && player.stance === "stand" && player.stamina > 2 && !Input.mouseDown && !Input.aiming;
-  player.ads = lerp(player.ads, Input.aiming && !sprinting && !w.reloading ? 1 : 0, Math.min(1, dt * 11));
+  // blind fire: crouched, hold B to push the rifle up over the cover and fire without looking
+  const wantBlind = Input.keys["KeyB"] && player.stance === "crouch" && !sprinting && !w.reloading;
+  player.blind = lerp(player.blind, wantBlind ? 1 : 0, Math.min(1, dt * 9));
+  player.ads = lerp(player.ads, Input.aiming && !sprinting && !w.reloading && !wantBlind ? 1 : 0, Math.min(1, dt * 11));
   player.bipod = player.stance === "prone" && !moving && w.def.id === "insas";
 
   const speed = player.speedWalk * st.speed * (sprinting ? player.sprintMul : 1) * (1 - player.ads * 0.35);
@@ -2930,12 +2966,15 @@ function updatePlayer(dt) {
     VM.holder.position.lerpVectors(_zero3, VM.adsPos, e);
     VM.holder.quaternion.slerpQuaternions(_identQ, VM.adsQuat, e);
   }
-  const kick = gunGroup.position.z - lerp(HIP_POS.z, ADS_POS.z, player.adsPrev ?? player.ads);
+  player.gunKick *= Math.max(0, 1 - dt * 12);
   gunGroup.position.x = lerp(HIP_POS.x, ADS_POS.x, player.ads);
   gunGroup.position.y = lerp(HIP_POS.y, ADS_POS.y, player.ads) - (player.stance === "prone" ? 0.03 : 0);
-  gunGroup.position.z = lerp(HIP_POS.z, ADS_POS.z, player.ads) + kick * Math.max(0, 1 - dt * 12);
-  player.adsPrev = player.ads;
+  gunGroup.position.z = lerp(HIP_POS.z, ADS_POS.z, player.ads) + player.gunKick;
   gunGroup.rotation.z = player.lean * 0.12;
+  // blind fire: rifle lifted up and forward over the cover, canted, out of view
+  gunGroup.position.y += player.blind * 0.42;
+  gunGroup.position.z -= player.blind * 0.12;
+  gunGroup.rotation.x = player.blind * 0.35;
 
   if (player.invuln > 0) player.invuln -= dt;
   Input.pressed = {};
@@ -3034,6 +3073,7 @@ if (SNAP.get("snapshot")) {
     if (pose.includes("ads")) Input.aiming = true;
     if (pose.includes("prone")) Input.pressed.KeyZ = true;
     if (pose.includes("leanR")) Input.keys.KeyE = true;
+    if (pose.includes("blindfire")) { Input.keys.ControlLeft = true; Input.keys.KeyB = true; }
     if (pose.includes("supp")) setInterval(() => { player.supp = 0.85; }, 100);
     if (pose.includes("nosupp")) setInterval(() => { player.supp = 0; }, 16);
     if (pose.includes("close")) {
@@ -3100,6 +3140,33 @@ async function runCombatTest() {
   const wait = ms => new Promise(r => setTimeout(r, ms));
   enemies.forEach(e => { e.alive = false; scene.remove(e.group); }); enemies = [];
   player.invuln = 0;
+
+  // 0. blind fire from inside the OP's sandbag ring (centre 4,10; north wall at z≈6.4)
+  {
+    const bx = 4, bz = 7.3;
+    player.stance = "crouch"; player.eyeH = STANCE.crouch.eye;
+    yawObject.position.set(bx, groundY(bx, bz) + player.eyeH, bz);
+    player.yaw = 0; player.pitch = 0; yawObject.rotation.y = 0; pitchObject.rotation.x = 0;
+    camera.position.set(0, 0, 0);
+    camera.updateMatrixWorld(true); camera.getWorldPosition(playerHead);
+    spawnEnemy("rifleman", { x: bx, z: -12, anchor: { x: bx, z: -12 }, leash: 0.01 });
+    const foe = enemies[enemies.length - 1];
+    const fwd = new THREE.Vector3(0, 0, -1);
+    const eyeShot = obstacleDistance(playerHead, fwd, 40);
+    const raised = playerHead.clone(); raised.y += BLIND_RAISE;
+    const blindShot = obstacleDistance(raised, fwd, 40);
+    const foeEye = new THREE.Vector3(foe.group.position.x, foe.group.position.y + foe.type.height * 0.75, foe.group.position.z);
+    log("0 blind fire: crouched eye ray blocked at", eyeShot.toFixed(2), "m | raised rifle ray clear to", blindShot === Infinity ? "40+" : blindShot.toFixed(1), "m",
+        "| enemy can see crouched player:", hasLineOfSight(foeEye, playerHead));
+    const nearMiss = new THREE.Vector3(1.2, 0, -19.3).normalize();
+    suppressEnemies(raised, nearMiss, 40);
+    log("0b near miss 1.2 m from enemy -> suppressed for", (foe.suppressed || 0).toFixed(2), "s");
+    foe.suppressed = 0;
+    damageEnemy(foe, 10);
+    log("0c hit for 10 -> flinch", foe.flinch.toFixed(2), "| alive", foe.alive, "| health bar visible", foe.hpUI.spr.visible);
+    scene.remove(foe.group); enemies = enemies.filter(e => e !== foe);
+    player.stance = "stand";
+  }
 
   // 1. stance hit model: a fixed rifleman at 25 m fires 400 rounds at each stance
   const px = 0, pz = 30;
