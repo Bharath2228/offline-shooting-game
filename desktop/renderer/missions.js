@@ -18,6 +18,7 @@ export const MISSIONS = [
     // late-season flurries at altitude, blown down the valley from the north-west
     weather: { snow: 0.22, drift: 0.3, wind: [1.6, 1.9] },
     loadout: [true, true, false, false],
+    squad: 3,
     playerStart: { x: 0, z: 44, yaw: 0 },
 
     // ground climbs ~12 m from the start line to the hostile position, so the

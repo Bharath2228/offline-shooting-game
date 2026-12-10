@@ -454,6 +454,20 @@ const Audio_ = (() => {
     setTimeout(() => thud(260, 0.2, 0.12 * near), 40);
   }
 
+  // short squelch + hiss for a section radio call
+  function radioClick() {
+    const ac = ensure(); const t0 = ac.currentTime;
+    const src = ac.createBufferSource(); src.buffer = noiseBuffer(ac, 0.22);
+    const bp = ac.createBiquadFilter(); bp.type = "bandpass"; bp.frequency.value = 2300; bp.Q.value = 1.4;
+    const g = ac.createGain();
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.exponentialRampToValueAtTime(0.07, t0 + 0.01);
+    g.gain.exponentialRampToValueAtTime(0.012, t0 + 0.05);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.2);
+    src.connect(bp).connect(g).connect(dry);
+    src.start(t0);
+  }
+
   function grenadePin() {
     thud(6000, 0.018, 0.14);
     setTimeout(() => thud(4200, 0.03, 0.1), 70);
@@ -463,7 +477,7 @@ const Audio_ = (() => {
   return {
     ensure, gunshot, weaponFire, reloadSound, hitSound, emptySound, enemyDeathSound, pickupSound,
     radioStinger, playerHurtSound, footstep, impactSound, bulletCrack, explosion, grenadePin, thud,
-    setWind, flareLaunch, flarePop,
+    setWind, flareLaunch, flarePop, radioClick,
   };
 })();
 
@@ -1059,6 +1073,22 @@ function updateStories() {
     Input.pressed.KeyF = false;
     return;
   }
+  // reviving a downed section-mate takes priority over reading
+  const downed = player.alive ? nearestDownedMate() : null;
+  if (downed) {
+    el("interact").classList.remove("hidden");
+    if (Input.keys.KeyF) {
+      reviveP += 1 / 60;
+      el("interactText").textContent = `Reviving ${downed.callsign} — ${Math.min(100, Math.round(reviveP / PLAYER_REVIVE_TIME * 100))}%`;
+      if (reviveP >= PLAYER_REVIVE_TIME) { reviveMate(downed, "player"); reviveP = 0; }
+    } else {
+      reviveP = 0;
+      el("interactText").textContent = `Hold to revive ${downed.callsign}`;
+    }
+    Input.pressed.KeyF = false;
+    return;
+  }
+  reviveP = 0;
   storyNear = null;
   if (player.alive) {
     let best = 2.2;
@@ -1663,6 +1693,11 @@ function fire(w, dt) {
       const t = raySphereHitDistance(_origin, _dir, center, e.hitRadius);
       if (t !== null && t <= def.range && t < obsDist) hits.push({ e, t });
     }
+    for (const m of squad) {
+      if (m.state !== "ok") continue;
+      const t = raySphereHitDistance(_origin, _dir, mateBodyPoint(m), 0.36);
+      if (t !== null && t <= def.range && t < obsDist) hits.push({ m, t });
+    }
     hits.sort((a, b) => a.t - b.t);
 
     let endDist = Math.min(obsDist, def.range);
@@ -1670,6 +1705,7 @@ function fire(w, dt) {
     let localPierce = pierceLeft;
     for (const h of hits) {
       const mul = damageFalloff(def, h.t);
+      if (h.m) { damageMate(h.m, def.damage * mul * 0.5, true); endDist = h.t; break; }
       damageEnemy(h.e, def.damage * mul);
       didHitEnemy = true;
       endDist = h.t;
@@ -2041,20 +2077,24 @@ function spawnEnemy(typeName, opts = {}) {
   });
 }
 
-function damageEnemy(e, dmg) {
+// by = the section-mate who fired, or null for the player
+function damageEnemy(e, dmg, by = null) {
   e.hp -= dmg;
   e.hitFlash = 0.08;
   e.flinch = Math.min(1, (e.flinch || 0) + 0.45 + dmg / 80);
   e.flinchSide = Math.random() < 0.5 ? -1 : 1;
-  Audio_.hitSound(dmg > 30);
-  showHitmarker();
+  if (!by) { Audio_.hitSound(dmg > 30); showHitmarker(); }
   if (e.hp <= 0 && e.alive) {
     e.alive = false;
     spawnBlood(new THREE.Vector3(e.group.position.x, e.group.position.y + e.type.height * 0.5, e.group.position.z));
     Audio_.enemyDeathSound();
-    score += e.type.score;
-    kills++;
-    stats.kills++;
+    if (by) {
+      if (Math.random() < 0.55) bark(by, choice(["Target down.", "Got him.", "One down.", "He's down."]));
+    } else {
+      score += e.type.score;
+      kills++;
+      stats.kills++;
+    }
     maybeDropPickup(e.group.position.x, e.group.position.z);
     if (e.laser) scene.remove(e.laser);
     if (e.mixer && e.actions.rifle_death_from_front_headshot) {
@@ -2169,19 +2209,677 @@ function updateCorpses(dt) {
   }
 }
 
+//////////////////////// SQUAD (Phase 4) ////////////////////////
+// Two or three AI section-mates. They keep formation on the player, take
+// cover against whatever the section has seen, call out contacts, fire
+// bursts (which pin enemies like the player's fire does), go down when hurt
+// and can be revived. Orders: push / hold / flank / regroup (hold T).
+const MATE_TYPE = { height: 1.76, radius: 0.4, color: 0x56603f };
+ENEMY_TINT.friendly = 0x9aa87c;
+const MATE_CALLSIGNS = ["Kilo-2", "Kilo-3", "Kilo-4"];
+const FORMATION = [{ x: -3, z: 3 }, { x: 3.2, z: 3.6 }, { x: 0.4, z: 6.2 }];
+const MATE_HP = 100, BLEED_TIME = 45, PLAYER_REVIVE_TIME = 2.5, MATE_REVIVE_TIME = 5;
+const MATE_MAG = 20, MATE_DMG = 16, MATE_ACCURACY = 0.028;
+const NO_SQUAD = new URLSearchParams(location.search).get("test") === "combat";
+
+let squad = [];
+let squadOrder = { kind: "follow", point: null };
+let squadClock = 0, squadContactT = -99;
+const squadThreat = { x: 0, z: -30 };
+let orderMarker = null;
+
+const iffTex = makeCanvasTexture(64, 64, (ctx, w, h) => {
+  ctx.clearRect(0, 0, w, h);
+  ctx.strokeStyle = "rgba(0,0,0,0.55)"; ctx.lineWidth = 12; ctx.lineJoin = "round";
+  ctx.beginPath(); ctx.moveTo(12, 20); ctx.lineTo(32, 44); ctx.lineTo(52, 20); ctx.stroke();
+  ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 7;
+  ctx.beginPath(); ctx.moveTo(12, 20); ctx.lineTo(32, 44); ctx.lineTo(52, 20); ctx.stroke();
+});
+const MARKER_OK = 0x9fd18a, MARKER_DOWN = 0xff6a5a;
+
+function mateBodyPoint(m) {
+  const low = m.crouch && m.burst === 0;
+  return new THREE.Vector3(m.group.position.x, m.group.position.y + (low ? 0.72 : 1.25), m.group.position.z);
+}
+function mateEye(m, standing) {
+  const low = !standing && m.crouch && m.burst === 0;
+  return new THREE.Vector3(m.group.position.x, m.group.position.y + (low ? 1.0 : 1.55), m.group.position.z);
+}
+const okMates = () => squad.filter(m => m.state === "ok");
+
+function spawnMate(i, x, z) {
+  const { group, bodyMat, mixer = null, actions = null } = buildEnemyMesh(MATE_TYPE, "friendly");
+  group.position.set(x, groundY(x, z), z);
+  scene.add(group);
+  const marker = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: iffTex, color: MARKER_OK, transparent: true, depthTest: false, depthWrite: false, sizeAttenuation: false, fog: false,
+  }));
+  marker.scale.set(0.022, 0.022, 1);
+  marker.renderOrder = 999;
+  scene.add(marker);
+  const m = {
+    i, callsign: MATE_CALLSIGNS[i], group, bodyMat, mixer, actions, anim: null, marker,
+    hp: MATE_HP, state: "ok", bleed: 0,
+    lastX: x, lastZ: z, moveSpeed: 0, yaw: player.yaw + Math.PI, moving: false, settled: false,
+    goal: null, cover: null, coverT: 0, coverAnchor: null, holdPoint: null,
+    crouch: false, target: null, seeT: rand(0, 0.25),
+    fireCd: rand(0.5, 1.2), burst: 0, burstT: 0, mag: MATE_MAG, reloadT: 0,
+    flinch: 0, flinchSide: 1, hitFlash: 0, suppressed: 0,
+    reviveTarget: null, reviveP: 0,
+  };
+  squad.push(m);
+  return m;
+}
+
+function spawnSquad(n, start, alive = null) {
+  despawnSquad();
+  squadOrder = { kind: "follow", point: null };
+  squadContactT = -99;
+  if (NO_SQUAD) return;
+  const c = Math.cos(start.yaw || 0), s = Math.sin(start.yaw || 0);
+  for (let i = 0; i < Math.min(n, 3); i++) {
+    const f = FORMATION[i];
+    const m = spawnMate(i, start.x + f.x * c + f.z * s, start.z - f.x * s + f.z * c);
+    if (alive && !alive[i]) { m.state = "dead"; m.hp = 0; scene.remove(m.group); m.marker.visible = false; }
+  }
+  updateSquadHud(true);
+}
+function despawnSquad() {
+  squad.forEach(m => { scene.remove(m.group); scene.remove(m.marker); m.marker.material.dispose(); });
+  squad = [];
+  if (orderMarker) { scene.remove(orderMarker.mesh); orderMarker = null; }
+  el("radio").textContent = "";
+}
+
+// endless defence: the dead are replaced between waves
+function reinforceSquad() {
+  const lost = squad.filter(m => m.state !== "ok");
+  if (!lost.length) return;
+  for (const m of lost) {
+    scene.remove(m.group); scene.remove(m.marker);
+    squad.splice(squad.indexOf(m), 1);
+    const p = { x: yawObject.position.x + rand(-3, 3), z: yawObject.position.z + rand(3, 6) };
+    spawnMate(m.i, p.x, p.z);
+  }
+  squad.sort((a, b) => a.i - b.i);
+  bark(squad[0], "Reinforcements are up.", 2);
+  updateSquadHud(true);
+}
+
+//////// radio barks ////////
+let barkCd = 0;
+function bark(m, text, prio = 1) {
+  if (!m) return;
+  if (barkCd > 0 && prio < 2) return;
+  barkCd = 2.2;
+  const box = el("radio");
+  const line = document.createElement("div");
+  line.className = "radio-line";
+  const who = document.createElement("span");
+  who.className = "radio-who";
+  who.textContent = m.callsign;
+  line.appendChild(who);
+  line.appendChild(document.createTextNode(text));
+  box.appendChild(line);
+  while (box.children.length > 3) box.removeChild(box.firstChild);
+  setTimeout(() => line.classList.add("fade"), 3600);
+  setTimeout(() => line.remove(), 4400);
+  Audio_.radioClick();
+  console.log(`[bark] ${m.callsign}: ${text}`);
+}
+const COMPASS = ["north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west"];
+function bearingWord(fromX, fromZ, x, z) {
+  const a = Math.atan2(x - fromX, -(z - fromZ)); // 0 = north (-Z), clockwise
+  return COMPASS[((Math.round(a / (Math.PI / 4)) % 8) + 8) % 8];
+}
+function callContact(m, e) {
+  const dir = bearingWord(yawObject.position.x, yawObject.position.z, e.group.position.x, e.group.position.z);
+  const d = Math.max(10, Math.round(dist2D(yawObject.position.x, yawObject.position.z, e.group.position.x, e.group.position.z) / 10) * 10);
+  let line;
+  if (e.typeName === "marksman") line = choice([`Sniper, ${dir}! Keep your head down!`, `Marksman ${dir}, ${d} metres!`]);
+  else if (e.typeName === "heavy") line = `Machine gun, ${dir}, ${d} metres!`;
+  else if (e.typeName === "charger") line = choice([`They're rushing us from the ${dir}!`, `Runners, ${dir}!`]);
+  else line = choice([`Contact ${dir}, ${d} metres!`, `Enemy ${dir}, ${d} metres!`, `Movement ${dir}, ${d} metres.`]);
+  bark(m, line);
+}
+
+//////// damage, down, revive ////////
+function damageMate(m, dmg, fromPlayer = false) {
+  if (m.state !== "ok") return;
+  m.hp -= dmg;
+  m.hitFlash = 0.08;
+  m.flinch = Math.min(1, m.flinch + 0.45 + dmg / 80);
+  m.flinchSide = Math.random() < 0.5 ? -1 : 1;
+  m.suppressed = Math.max(m.suppressed, 1.4);
+  if (fromPlayer) bark(m, choice(["Check fire! Check fire!", "Watch your fire, I'm friendly!"]), 2);
+  if (m.hp <= 0) mateDown(m);
+  else if (!fromPlayer && Math.random() < 0.3) bark(m, choice(["I'm hit! I'm okay!", "Hit — still in it.", "Taking fire!"]));
+}
+function mateDown(m) {
+  m.state = "down"; m.hp = 0; m.bleed = BLEED_TIME;
+  m.burst = 0; m.target = null; m.reviveTarget = null; m.reviveP = 0;
+  m.marker.material.color.setHex(MARKER_DOWN);
+  if (m.actions?.rifle_death_from_front_headshot) setEnemyAnim(m, "rifle_death_from_front_headshot", 0.15);
+  else m.group.rotation.x = -1.35;
+  Audio_.thud(320, 0.12, 0.25);
+  const other = okMates().sort((a, b) => dist2D(a.group.position.x, a.group.position.z, m.group.position.x, m.group.position.z) -
+    dist2D(b.group.position.x, b.group.position.z, m.group.position.x, m.group.position.z))[0];
+  if (other) bark(other, `Man down! ${m.callsign} is down!`, 2);
+  else bark(m, "I'm hit bad… need a medic!", 2);
+  updateSquadHud(true);
+}
+function reviveMate(m, by) {
+  if (m.state !== "down") return;
+  m.state = "ok"; m.hp = MATE_HP * 0.5; m.bleed = 0; m.flinch = 0;
+  m.marker.material.color.setHex(MARKER_OK);
+  m.group.rotation.x = 0;
+  if (m.actions) setEnemyAnim(m, "rifle_idle_crouching", 0.5);
+  squad.forEach(o => { if (o.reviveTarget === m) { o.reviveTarget = null; o.reviveP = 0; } });
+  bark(m, by === "player" ? choice(["Thanks. I'm good to go.", "I owe you one."]) : "Back in it.", 2);
+  if (by === "player") stats.revives = (stats.revives || 0) + 1;
+  updateSquadHud(true);
+}
+function mateKilled(m) {
+  m.state = "dead";
+  m.marker.visible = false;
+  const other = okMates()[0];
+  if (other) bark(other, `We lost ${m.callsign}.`, 2);
+  updateSquadHud(true);
+  checkSquadLost();
+}
+function checkSquadLost() {
+  if (mode !== "campaign" || gameState !== "playing" || !squad.length) return;
+  if (squad.every(m => m.state === "dead")) onSquadLost();
+}
+
+//////// cover ////////
+function findCover(nx, nz, tx, tz, maxR, self) {
+  let best = null, bs = Infinity;
+  for (const o of obstacles) {
+    const h = o.top - groundY(o.x, o.z);
+    if (h < 0.85) continue;
+    if (dist2D(o.x, o.z, nx, nz) > maxR + Math.max(o.hw, o.hd)) continue;
+    let dx = o.x - tx, dz = o.z - tz;
+    const dl = Math.hypot(dx, dz) || 1;
+    dx /= dl; dz /= dl;
+    const ext = Math.abs(dx) * o.hw + Math.abs(dz) * o.hd;
+    const px = o.x + dx * (ext + 0.5), pz = o.z + dz * (ext + 0.5);
+    const d = dist2D(px, pz, nx, nz);
+    if (d > maxR) continue;
+    let taken = dist2D(px, pz, yawObject.position.x, yawObject.position.z) < 1.3;
+    for (const m of squad) if (m !== self && m.state === "ok" && m.cover && dist2D(m.cover.x, m.cover.z, px, pz) < 1.3) taken = true;
+    if (taken) continue;
+    const s = d + (h < 1.1 ? 1.5 : 0);
+    if (s < bs) { bs = s; best = { x: px, z: pz, h }; }
+  }
+  return best;
+}
+
+//////// orders ////////
+const radial = { open: false, vx: 0, vy: 0, sel: null };
+const RADIAL_ORDERS = { up: "push", right: "flank", down: "follow", left: "hold" };
+
+function lookPoint() {
+  const origin = camera.getWorldPosition(new THREE.Vector3());
+  const dir = camera.getWorldDirection(new THREE.Vector3());
+  let t = terrain ? terrain.rayHit(origin, dir, 60) : Infinity;
+  let p;
+  if (isFinite(t)) p = origin.addScaledVector(dir, t);
+  else {
+    const f = new THREE.Vector3(dir.x, 0, dir.z).normalize();
+    p = new THREE.Vector3(yawObject.position.x, 0, yawObject.position.z).addScaledVector(f, 30);
+  }
+  // never more than 45 m out, always inside the arena
+  const dx = p.x - yawObject.position.x, dz = p.z - yawObject.position.z, d = Math.hypot(dx, dz);
+  if (d > 45) { p.x = yawObject.position.x + dx / d * 45; p.z = yawObject.position.z + dz / d * 45; }
+  p.x = clamp(p.x, -ARENA_HALF + 3, ARENA_HALF - 3);
+  p.z = clamp(p.z, -ARENA_HALF + 3, ARENA_HALF - 3);
+  return { x: p.x, z: p.z };
+}
+
+function issueOrder(kind) {
+  const live = okMates();
+  if (!live.length) return;
+  const px = yawObject.position.x, pz = yawObject.position.z;
+  let point = null, label = "";
+  if (kind === "push") {
+    point = lookPoint();
+    label = "PUSH";
+    bark(live[0], choice(["Moving up!", "Pushing forward!", "On the move!"]), 2);
+  } else if (kind === "flank") {
+    const lp = lookPoint();
+    let fx = lp.x - px, fz = lp.z - pz;
+    const fl = Math.hypot(fx, fz) || 1; fx /= fl; fz /= fl;
+    // flank on whichever side the section already leans toward (default right)
+    const rx = -fz, rz = fx;
+    let lean = 0;
+    for (const m of live) lean += (m.group.position.x - px) * rx + (m.group.position.z - pz) * rz;
+    const side = lean >= 0 ? 1 : -1;
+    point = {
+      x: clamp(lp.x + rx * side * 13 - fx * 4, -ARENA_HALF + 3, ARENA_HALF - 3),
+      z: clamp(lp.z + rz * side * 13 - fz * 4, -ARENA_HALF + 3, ARENA_HALF - 3),
+      side, ax: lp.x, az: lp.z,
+    };
+    label = "FLANK " + (side > 0 ? "RIGHT" : "LEFT");
+    bark(live[0], `Flanking ${side > 0 ? "right" : "left"}! Keep them busy!`, 2);
+  } else if (kind === "hold") {
+    live.forEach(m => { m.holdPoint = { x: m.group.position.x, z: m.group.position.z }; });
+    label = "HOLD";
+    bark(live[0], choice(["Holding here.", "Holding. We've got this side."]), 2);
+  } else {
+    label = "REGROUP";
+    bark(live[0], choice(["Coming to you.", "On you."]), 2);
+  }
+  squadOrder = { kind, point };
+  live.forEach(m => { m.cover = null; m.settled = false; });
+  if (point) showOrderMarker(point.x, point.z);
+  showToast(`SECTION: ${label}`);
+  updateSquadHud(true);
+}
+
+function showOrderMarker(x, z) {
+  if (orderMarker) scene.remove(orderMarker.mesh);
+  const mesh = new THREE.Mesh(
+    new THREE.RingGeometry(0.9, 1.15, 32),
+    new THREE.MeshBasicMaterial({ color: 0xd9b56a, transparent: true, opacity: 0.8, depthWrite: false, side: THREE.DoubleSide, fog: false }),
+  );
+  mesh.rotation.x = -Math.PI / 2;
+  mesh.position.set(x, groundY(x, z) + 0.08, z);
+  scene.add(mesh);
+  orderMarker = { mesh, t: 3 };
+}
+
+// hold T, flick the mouse toward an order, let go
+function updateOrders(dt) {
+  const holding = !!Input.keys.KeyT && player.alive && okMates().length > 0 && !letterOpen;
+  if (holding && !radial.open) {
+    radial.open = true; radial.vx = 0; radial.vy = 0; radial.sel = null;
+    el("radial").classList.remove("hidden");
+  }
+  if (!radial.open) return;
+  radial.vx += Input.dx; radial.vy += Input.dy;
+  Input.dx = 0; Input.dy = 0;
+  const len = Math.hypot(radial.vx, radial.vy);
+  if (len > 90) { radial.vx *= 90 / len; radial.vy *= 90 / len; }
+  let sel = null;
+  if (len > 22) {
+    if (Math.abs(radial.vx) > Math.abs(radial.vy)) sel = radial.vx > 0 ? "right" : "left";
+    else sel = radial.vy > 0 ? "down" : "up";
+  }
+  if (sel !== radial.sel) {
+    radial.sel = sel;
+    document.querySelectorAll("#radial .wedge").forEach(w => w.classList.toggle("on", w.dataset.dir === sel));
+  }
+  if (!holding) {
+    radial.open = false;
+    el("radial").classList.add("hidden");
+    if (sel) issueOrder(RADIAL_ORDERS[sel]);
+  }
+}
+
+//////// per-frame AI ////////
+function updateSquad(dt) {
+  if (!squad.length) return;
+  squadClock += dt;
+  barkCd = Math.max(0, barkCd - dt);
+  const threatActive = squadClock - squadContactT < 7;
+  const px = yawObject.position.x, pz = yawObject.position.z;
+
+  if (orderMarker) {
+    orderMarker.t -= dt;
+    orderMarker.mesh.material.opacity = clamp(orderMarker.t / 1.5, 0, 0.8);
+    if (orderMarker.t <= 0) { scene.remove(orderMarker.mesh); orderMarker.mesh.geometry.dispose(); orderMarker = null; }
+  }
+
+  // nearest free mate goes to patch up anyone who is down (unless the player is already on it)
+  for (const down of squad) {
+    if (down.state !== "down" || squad.some(o => o.reviveTarget === down)) continue;
+    if (dist2D(px, pz, down.group.position.x, down.group.position.z) < 2.5) continue;
+    let best = null, bd = 35;
+    for (const m of okMates()) {
+      if (m.reviveTarget) continue;
+      const d = dist2D(m.group.position.x, m.group.position.z, down.group.position.x, down.group.position.z);
+      if (d < bd) { bd = d; best = m; }
+    }
+    if (best) { best.reviveTarget = down; best.reviveP = 0; bark(best, `I've got ${down.callsign}! Cover me!`, 2); }
+  }
+
+  const fx = -Math.sin(player.yaw), fz = -Math.cos(player.yaw);
+  for (const m of squad) {
+    const pos = m.group.position;
+    m.marker.position.set(pos.x, pos.y + (m.state === "down" ? 0.9 : (m.crouch ? 1.6 : 2.15)), pos.z);
+    if (m.state === "dead") { if (m.mixer && m.anim) m.mixer.update(dt); continue; }
+    if (m.state === "down") {
+      m.bleed -= dt;
+      m.marker.material.opacity = 0.55 + 0.45 * Math.sin(squadClock * 6);
+      if (m.mixer) m.mixer.update(dt);
+      if (m.bleed <= 0) mateKilled(m);
+      continue;
+    }
+    m.marker.material.opacity = 0.85;
+    m.suppressed = Math.max(0, m.suppressed - dt);
+
+    // --- perception ---
+    m.seeT -= dt;
+    if (m.seeT <= 0) {
+      m.seeT = 0.25;
+      const eye = mateEye(m, true);
+      let best = null, bs = Infinity;
+      for (const e of enemies) {
+        if (!e.alive) continue;
+        const d = dist2D(pos.x, pos.z, e.group.position.x, e.group.position.z);
+        if (d > 75) continue;
+        const ep = new THREE.Vector3(e.group.position.x, e.group.position.y + e.type.height * 0.6, e.group.position.z);
+        if (!hasLineOfSight(eye, ep)) continue;
+        squadContactT = squadClock;
+        squadThreat.x = e.group.position.x; squadThreat.z = e.group.position.z;
+        if (!e.spotted) { e.spotted = true; callContact(m, e); }
+        const s = d - (e.target === m ? 10 : 0) - (e.typeName === "marksman" ? 6 : 0);
+        if (s < bs) { bs = s; best = e; }
+      }
+      m.target = best;
+    }
+    if (m.target && !m.target.alive) m.target = null;
+
+    // --- where to be ---
+    let anchor;
+    if (m.reviveTarget) {
+      const r = m.reviveTarget.group.position;
+      anchor = { x: r.x + 0.8, z: r.z + 0.3 };
+    } else if (squadOrder.kind === "hold" && m.holdPoint) {
+      anchor = m.holdPoint;
+    } else if ((squadOrder.kind === "push" || squadOrder.kind === "flank") && squadOrder.point) {
+      // spread the section across the line of advance
+      const p = squadOrder.point;
+      let ax = p.x - px, az = p.z - pz;
+      const al = Math.hypot(ax, az) || 1; ax /= al; az /= al;
+      const spread = (m.i - 1) * 2.8;
+      anchor = { x: p.x - az * spread, z: p.z + ax * spread };
+    } else {
+      const c = Math.cos(player.yaw), s = Math.sin(player.yaw), f = FORMATION[m.i];
+      anchor = { x: px + f.x * c + f.z * s, z: pz - f.x * s + f.z * c };
+    }
+
+    let goal = anchor;
+    if (threatActive && !m.reviveTarget) {
+      m.coverT -= dt;
+      const moved = !m.coverAnchor || dist2D(anchor.x, anchor.z, m.coverAnchor.x, m.coverAnchor.z) > 3;
+      if (moved || m.coverT <= 0) {
+        const tx = m.target ? m.target.group.position.x : squadThreat.x;
+        const tz = m.target ? m.target.group.position.z : squadThreat.z;
+        m.cover = findCover(anchor.x, anchor.z, tx, tz, squadOrder.kind === "hold" ? 5 : 7, m);
+        m.coverAnchor = { x: anchor.x, z: anchor.z };
+        m.coverT = 2;
+      }
+      if (m.cover) goal = m.cover;
+    } else m.cover = null;
+
+    // --- move ---
+    const gd = dist2D(pos.x, pos.z, goal.x, goal.z);
+    const arrive = m.reviveTarget ? 0.6 : m.cover ? 0.35 : squadOrder.kind === "follow" ? 1.6 : 1.0;
+    if (m.settled && gd > arrive + (squadOrder.kind === "follow" && !m.cover ? 2.2 : 0.6)) m.settled = false;
+    if (!m.settled && gd <= arrive) m.settled = true;
+    m.moving = !m.settled;
+    if (m.moving) {
+      const speed = (gd > 6 ? 4.6 : 3.0) * (m.burst > 0 ? 0.45 : 1) * (m.suppressed > 0 ? 0.8 : 1);
+      const step = Math.min(gd, speed * dt);
+      let dx = (goal.x - pos.x) / gd, dz = (goal.z - pos.z) / gd;
+      // not getting any closer (the player or a wall is in the way): side-step for a moment
+      m.progT = (m.progT ?? 0) - dt;
+      if (m.progT <= 0) {
+        if (m.lastGd !== undefined && m.lastGd - gd < 0.35 && gd > 1.5) { m.detour = 1.1; m.detourSide = Math.random() < 0.5 ? -1 : 1; }
+        m.lastGd = gd; m.progT = 0.6;
+      }
+      if (m.detour > 0) {
+        m.detour -= dt;
+        const a = 1.25 * m.detourSide, c = Math.cos(a), s = Math.sin(a);
+        [dx, dz] = [dx * c - dz * s, dx * s + dz * c];
+      }
+      pos.x += dx * step;
+      pos.z += dz * step;
+    } else m.lastGd = undefined;
+    resolveCircleObstacles(pos, 0.4);
+    // keep a little personal space from the player and each other
+    const pd = dist2D(pos.x, pos.z, px, pz);
+    if (pd < 1.8 && pd > 0.001) { pos.x += (pos.x - px) / pd * (1.8 - pd); pos.z += (pos.z - pz) / pd * (1.8 - pd); }
+    for (const o of squad) {
+      if (o === m || o.state === "dead") continue;
+      const od = dist2D(pos.x, pos.z, o.group.position.x, o.group.position.z);
+      if (od < 0.85 && od > 0.001) {
+        pos.x += (pos.x - o.group.position.x) / od * (0.85 - od) * 0.5;
+        pos.z += (pos.z - o.group.position.z) / od * (0.85 - od) * 0.5;
+      }
+    }
+    pos.x = clamp(pos.x, -ARENA_HALF + 2, ARENA_HALF - 2);
+    pos.z = clamp(pos.z, -ARENA_HALF + 2, ARENA_HALF - 2);
+    pos.y = groundY(pos.x, pos.z);
+
+    // --- revive a downed mate ---
+    if (m.reviveTarget) {
+      const r = m.reviveTarget;
+      if (r.state !== "down") { m.reviveTarget = null; m.reviveP = 0; }
+      else if (dist2D(pos.x, pos.z, r.group.position.x, r.group.position.z) < 1.3) {
+        m.reviveP += dt;
+        if (m.reviveP >= MATE_REVIVE_TIME) { reviveMate(r, m); m.reviveTarget = null; m.reviveP = 0; }
+      }
+    }
+
+    // --- fire ---
+    if (m.reloadT > 0) { m.reloadT -= dt; if (m.reloadT <= 0) m.mag = MATE_MAG; }
+    m.fireCd -= dt;
+    const busyReviving = m.reviveTarget && m.reviveP > 0;
+    if (m.burst > 0) {
+      m.burstT -= dt;
+      if (m.burstT <= 0) {
+        mateShoot(m);
+        m.burst--;
+        m.burstT = 0.11;
+        if (m.burst === 0) m.fireCd = rand(0.8, 1.6) + (m.suppressed > 0 ? 1 : 0);
+      }
+    } else if (m.target && m.fireCd <= 0 && m.reloadT <= 0 && !busyReviving && player.alive) {
+      const ep = new THREE.Vector3(m.target.group.position.x, m.target.group.position.y + m.target.type.height * 0.6, m.target.group.position.z);
+      if (hasLineOfSight(mateEye(m, true), ep)) { m.burst = randInt(2, 4); m.burstT = 0.18; }
+      else m.fireCd = 0.4;
+    }
+
+    m.crouch = threatActive && (!m.moving || busyReviving);
+
+    // --- face ---
+    let want;
+    if (m.target) want = Math.atan2(m.target.group.position.x - pos.x, m.target.group.position.z - pos.z);
+    else if (m.moving) want = Math.atan2(goal.x - pos.x, goal.z - pos.z);
+    else want = Math.atan2(fx, fz);
+    let dy = want - m.yaw;
+    dy = Math.atan2(Math.sin(dy), Math.cos(dy));
+    m.yaw += dy * Math.min(1, dt * 8);
+    m.group.rotation.y = m.yaw;
+
+    animateMate(m, dt, threatActive);
+    if (m.hitFlash > 0) { m.hitFlash -= dt; m.bodyMat.emissive.setHex(0x3a3a3a); }
+    else m.bodyMat.emissive.setHex(0x000000);
+  }
+  updateSquadHud(false);
+}
+
+const _md = new THREE.Vector3(), _mr = new THREE.Vector3(), _mu = new THREE.Vector3(), _mp = new THREE.Vector3();
+function mateShoot(m) {
+  const e = m.target;
+  if (!e || !e.alive) { m.burst = 0; return; }
+  if (m.mag <= 0) return;
+  const from = mateEye(m, true);
+  from.y -= 0.1;
+  const target = new THREE.Vector3(e.group.position.x, e.group.position.y + e.type.height * 0.6, e.group.position.z);
+  _md.subVectors(target, from).normalize();
+  // never shoot through the player
+  _mp.subVectors(playerHead, from);
+  const pt = _mp.dot(_md);
+  if (pt > 0 && pt < from.distanceTo(target) && _mp.addScaledVector(_md, -pt).length() < 0.9) { m.burst = 0; m.fireCd = 0.6; return; }
+
+  _mr.crossVectors(_md, _up).normalize();
+  _mu.crossVectors(_mr, _md).normalize();
+  const acc = MATE_ACCURACY * (m.moving ? 1.8 : 1) * (m.suppressed > 0 ? 1.6 : 1);
+  _md.addScaledVector(_mr, rand(-acc, acc)).addScaledVector(_mu, rand(-acc, acc)).normalize();
+  const along = new THREE.Vector3().subVectors(target, from).dot(_md);
+  const miss = from.clone().addScaledVector(_md, along).distanceTo(target);
+  const obs = obstacleDistance(from, _md, along + 25);
+  const reaches = obs >= along - 0.25;
+  const endDist = reaches && miss < e.hitRadius ? along : Math.min(obs, along + 25);
+  spawnParticles(from.clone().addScaledVector(_md, 0.7), 1, { speed: [0, 0], life: [0.04, 0.06], size: [0.3, 0.42], gravity: 0, color: 0xffd08a });
+  spawnTracer(from, from.clone().addScaledVector(_md, endDist), 0xffe2a8);
+  suppressEnemies(from, _md, endDist);
+  if (reaches && miss < e.hitRadius) damageEnemy(e, MATE_DMG, m);
+  const dp = dist2D(from.x, from.z, yawObject.position.x, yawObject.position.z);
+  Audio_.weaponFire("enemyRifle", { vol: clamp(0.55 - dp / 90, 0.12, 0.5), thump: { freq: 130, decay: 0.08, vol: 0.12, punch: 0.6 } });
+  m.mag--;
+  if (m.mag <= 0) {
+    m.burst = 0; m.reloadT = 2.6;
+    if (Math.random() < 0.4) bark(m, choice(["Reloading!", "Changing mags!"]));
+  }
+}
+
+function animateMate(m, dt, threatActive) {
+  if (!m.mixer) {
+    m.group.scale.y = m.crouch && m.burst === 0 ? 0.7 : 1;
+    return;
+  }
+  const mx = m.group.position.x - m.lastX, mz = m.group.position.z - m.lastZ;
+  m.lastX = m.group.position.x; m.lastZ = m.group.position.z;
+  const speed = Math.hypot(mx, mz) / Math.max(dt, 1e-4);
+  m.moveSpeed = lerp(m.moveSpeed, speed, Math.min(1, dt * 8));
+  if (m.moveSpeed > 0.6) {
+    const yaw = m.group.rotation.y;
+    const fwd = mx * Math.sin(yaw) + mz * Math.cos(yaw);
+    const side = mx * Math.cos(yaw) - mz * Math.sin(yaw);
+    let clip;
+    if (Math.abs(fwd) >= Math.abs(side) * 0.6) clip = fwd >= 0 ? "rifle_run_forward" : "rifle_run_backward";
+    else clip = side >= 0 ? "rifle_run_left" : "rifle_run_right";
+    setEnemyAnim(m, clip, 0.2, clamp(m.moveSpeed / 4.2, 0.55, 1.4));
+  } else if (m.crouch && m.burst === 0) {
+    setEnemyAnim(m, "rifle_idle_crouching", 0.25);
+  } else {
+    setEnemyAnim(m, m.target || threatActive ? "rifle_idle_aiming" : "rifle_idle", 0.25);
+  }
+  m.mixer.update(dt);
+  if (m.flinch > 0) {
+    if (!m.spine) m.spine = m.group.getObjectByName("Spine_9") || m.group;
+    m.spine.rotation.x -= m.flinch * 0.32;
+    m.spine.rotation.z += m.flinch * 0.12 * m.flinchSide;
+    m.flinch = Math.max(0, m.flinch - dt * 3.2);
+  }
+}
+
+// enemy fire aimed at a section-mate (same miss model as shots at the player)
+function shootAtMate(e, t, m) {
+  const from = new THREE.Vector3(e.group.position.x, e.group.position.y + e.type.height * 0.75, e.group.position.z);
+  const target = mateBodyPoint(m);
+  _enemyDir.subVectors(target, from).normalize();
+  _er.crossVectors(_enemyDir, _up).normalize();
+  _eu.crossVectors(_er, _enemyDir).normalize();
+  const acc = t.accuracy * (m.moving ? 1.3 : 1);
+  _enemyDir.addScaledVector(_er, rand(-acc, acc)).addScaledVector(_eu, rand(-acc, acc)).normalize();
+  const along = new THREE.Vector3().subVectors(target, from).dot(_enemyDir);
+  const miss = from.clone().addScaledVector(_enemyDir, along).distanceTo(target);
+  const obs = obstacleDistance(from, _enemyDir, along + 20);
+  const reaches = obs >= along - 0.25;
+  const end = from.clone().addScaledVector(_enemyDir, Math.min(obs, along + 20));
+  spawnParticles(from.clone().addScaledVector(_enemyDir, 0.6), 1, { speed: [0, 0], life: [0.05, 0.07], size: [0.35, 0.5], gravity: 0, color: 0xffd08a });
+  spawnTracer(from, end, e.typeName === "marksman" ? 0xd08aff : 0xff9a6a);
+  if (reaches && miss < 0.36) damageMate(m, t.dmg);
+  else if (miss < 2.5) m.suppressed = Math.max(m.suppressed, 1.2);
+  // rounds passing close to the player still crack overhead
+  _mp.subVectors(playerHead, from);
+  const pt = _mp.dot(_enemyDir);
+  if (pt > 0 && pt < Math.min(obs, along + 20)) {
+    const pm = _mp.addScaledVector(_enemyDir, -pt).length();
+    if (pm < 2.5) { Audio_.bulletCrack(0.3 + (1 - pm / 2.5) * 0.4); player.supp = Math.min(1, player.supp + 0.12); }
+  }
+  const dp = dist2D(from.x, from.z, yawObject.position.x, yawObject.position.z);
+  Audio_.weaponFire("enemyRifle", { vol: clamp(0.55 - dp / 120, 0.15, 0.5), thump: { freq: 140, decay: 0.1, vol: 0.14, punch: 0.8 } });
+}
+
+// who an enemy fights: whoever is closest and in view, with a lean toward the player
+function pickEnemyTarget(e) {
+  const eye = new THREE.Vector3(e.group.position.x, e.group.position.y + e.type.height * 0.75, e.group.position.z);
+  let best = null, bs = Infinity;
+  if (player.alive) {
+    const d = dist2D(e.group.position.x, e.group.position.z, yawObject.position.x, yawObject.position.z);
+    bs = d * 0.85 + (hasLineOfSight(eye, playerHead) ? 0 : 20);
+    best = "player";
+  }
+  for (const m of squad) {
+    if (m.state !== "ok") continue;
+    const d = dist2D(e.group.position.x, e.group.position.z, m.group.position.x, m.group.position.z);
+    const s = d + (hasLineOfSight(eye, mateBodyPoint(m)) ? 0 : 20);
+    if (s < bs) { bs = s; best = m; }
+  }
+  return best || "player";
+}
+
+//////// HUD ////////
+let squadHudT = 0;
+const ORDER_LABEL = { follow: "FOLLOWING", hold: "HOLDING", push: "PUSHING", flank: "FLANKING" };
+function updateSquadHud(force) {
+  squadHudT -= 1 / 60;
+  if (!force && squadHudT > 0) return;
+  squadHudT = 0.2;
+  const box = el("squadPanel");
+  box.classList.toggle("hidden", !squad.length);
+  if (!squad.length) return;
+  el("squadOrder").textContent = `SECTION · ${ORDER_LABEL[squadOrder.kind] || ""}`;
+  const rows = el("squadRows");
+  rows.textContent = "";
+  for (const m of squad) {
+    const row = document.createElement("div");
+    row.className = "mate-row " + m.state;
+    const name = document.createElement("span");
+    name.textContent = m.callsign;
+    const st = document.createElement("span");
+    st.className = "mate-state";
+    if (m.state === "ok") {
+      const bar = document.createElement("i");
+      bar.style.width = `${Math.round(clamp(m.hp / MATE_HP, 0, 1) * 100)}%`;
+      st.appendChild(bar);
+    } else st.textContent = m.state === "down" ? `DOWN ${Math.ceil(m.bleed)}s` : "KIA";
+    row.appendChild(name); row.appendChild(st);
+    rows.appendChild(row);
+  }
+}
+
+// player revive: hold F next to a downed mate
+let reviveP = 0;
+function nearestDownedMate() {
+  let best = null, bd = 1.9;
+  for (const m of squad) {
+    if (m.state !== "down") continue;
+    const d = dist2D(m.group.position.x, m.group.position.z, yawObject.position.x, yawObject.position.z);
+    if (d < bd) { bd = d; best = m; }
+  }
+  return best;
+}
+
 function updateEnemies(dt) {
   const now = performance.now();
   const playerPos2 = { x: yawObject.position.x, z: yawObject.position.z };
   for (const e of enemies) {
     if (!e.alive) continue;
     const t = e.type;
-    const dx = playerPos2.x - e.group.position.x, dz = playerPos2.z - e.group.position.z;
+    // fight whoever is closest and visible: the player or one of the section
+    e.retarget = (e.retarget ?? 0) - dt;
+    if (e.retarget <= 0 || (e.target && e.target !== "player" && e.target.state !== "ok")) {
+      e.retarget = rand(0.7, 1.1);
+      e.target = squad.length ? pickEnemyTarget(e) : "player";
+    }
+    const mate = e.target && e.target !== "player" ? e.target : null;
+    const tgtX = mate ? mate.group.position.x : playerPos2.x;
+    const tgtZ = mate ? mate.group.position.z : playerPos2.z;
+    const targetAlive = mate ? mate.state === "ok" : player.alive;
+    const dx = tgtX - e.group.position.x, dz = tgtZ - e.group.position.z;
     const d = Math.hypot(dx, dz) || 1;
     const angle = Math.atan2(dx, dz);
     e.group.rotation.y = angle + DEBUG_ENEMY_YAW;
 
     const eyePos = new THREE.Vector3(e.group.position.x, e.group.position.y + t.height * 0.75, e.group.position.z);
-    const playerEye = playerHead.clone();
+    const playerEye = mate ? mateBodyPoint(mate) : playerHead.clone();
     const hasLOS = hasLineOfSight(eyePos, playerEye);
 
     if (t.melee) {
@@ -2191,8 +2889,8 @@ function updateEnemies(dt) {
       if (d > MIN_ENGAGE_DIST) {
         e.group.position.x += (dx / d) * t.speed * dt;
         e.group.position.z += (dz / d) * t.speed * dt;
-      } else if (hasLOS && player.alive && now - e.lastFire > t.fireRate) {
-        damagePlayer(t.dmg);
+      } else if (hasLOS && targetAlive && now - e.lastFire > t.fireRate) {
+        if (mate) damageMate(mate, t.dmg); else damagePlayer(t.dmg);
         e.lastFire = now;
       }
     } else {
@@ -2207,7 +2905,7 @@ function updateEnemies(dt) {
 
       const pinned = (e.suppressed || 0) > 0 || (e.flinch || 0) > 0.4;
       if (pinned && e.telegraphing) { e.telegraphing = false; e.laser.visible = false; }
-      if (hasLOS && d <= t.range && player.alive && !pinned) {
+      if (hasLOS && d <= t.range && targetAlive && !pinned) {
         if (t.telegraph) {
           if (!e.telegraphing && now - e.lastFire > t.fireRate) { e.telegraphing = true; e.telegraphT = 0; e.laser.visible = true; }
           if (e.telegraphing) {
@@ -2216,13 +2914,13 @@ function updateEnemies(dt) {
             e.laser.geometry.setFromPoints(pts);
             e.laser.material.opacity = 0.35 + Math.sin(performance.now() / 40) * 0.3;
             if (e.telegraphT >= 0.55) {
-              shootAtPlayer(e, t);
+              if (mate) shootAtMate(e, t, mate); else shootAtPlayer(e, t);
               e.telegraphing = false; e.laser.visible = false;
               e.lastFire = now;
             }
           }
         } else if (now - e.lastFire > t.fireRate) {
-          shootAtPlayer(e, t);
+          if (mate) shootAtMate(e, t, mate); else shootAtPlayer(e, t);
           e.lastFire = now;
         }
       }
@@ -2255,6 +2953,16 @@ function updateEnemies(dt) {
         const nz = (e.group.position.z - playerPos2.z) / pd;
         e.group.position.x += nx * push;
         e.group.position.z += nz * push;
+      }
+    }
+
+    // and keep a couple of metres off the section-mates too
+    for (const m of squad) {
+      if (m.state === "dead") continue;
+      const md = dist2D(e.group.position.x, e.group.position.z, m.group.position.x, m.group.position.z);
+      if (md < 2.5 && md > 0.001) {
+        e.group.position.x += (e.group.position.x - m.group.position.x) / md * (2.5 - md);
+        e.group.position.z += (e.group.position.z - m.group.position.z) / md * (2.5 - md);
       }
     }
 
@@ -2353,6 +3061,7 @@ let stats = freshStats();
 
 function startWave() {
   wave++;
+  if (wave > 1) reinforceSquad();
   if (wave === 3) player.unlocked[2] = true;
   if (wave === 5) player.unlocked[3] = true;
   toSpawn = [];
@@ -2512,6 +3221,8 @@ function saveCheckpoint() {
     unlocked: [...player.unlocked],
     weaponIndex: player.weaponIndex,
     grenades: player.grenades,
+    squad: squad.map(m => m.state !== "dead"),
+    squadSize: squad.length,
     stats: { ...stats },
     score, kills,
   };
@@ -2522,6 +3233,8 @@ function restoreCheckpoint() {
   const c = checkpoint;
   clearSceneDynamics();
   initPlayer(c.pos, c.unlocked);
+  // anyone alive at the checkpoint comes back; if nobody was, the whole section does
+  spawnSquad(c.squadSize ?? 0, c.pos, c.squad && c.squad.some(Boolean) ? c.squad : null);
   player.health = c.health;
   player.weapons.forEach((w, i) => { w.ammo = c.weapons[i].ammo; w.reserve = c.weapons[i].reserve; });
   player.weaponIndex = c.weaponIndex;
@@ -2631,6 +3344,14 @@ function updateMinimap() {
     const [mx, my] = toMap(e.group.position.x, e.group.position.z);
     mmCtx.fillStyle = MINIMAP_ENEMY_COLOR[e.typeName] || "#e2574a";
     mmCtx.beginPath(); mmCtx.arc(mx, my, 3.2, 0, TAU); mmCtx.fill();
+  }
+
+  // section-mates: green, red when down
+  for (const m of squad) {
+    if (m.state === "dead") continue;
+    const [mx, my] = toMap(m.group.position.x, m.group.position.z);
+    mmCtx.fillStyle = m.state === "down" ? "#ff8a7a" : "#9fd18a";
+    mmCtx.beginPath(); mmCtx.arc(mx, my, 3, 0, TAU); mmCtx.fill();
   }
 
   // objective: pinned to the rim when out of range
@@ -2764,6 +3485,8 @@ function clearSceneDynamics() {
   blastLight.intensity = 0;
   enemies.forEach(e => { scene.remove(e.group); if (e.laser) scene.remove(e.laser); });
   enemies = [];
+  despawnSquad();
+  radial.open = false; el("radial").classList.add("hidden");
   corpses.forEach(c => scene.remove(c.group)); corpses = [];
   pickups.forEach(p => scene.remove(p.mesh));
   pickups = [];
@@ -2803,6 +3526,7 @@ async function startEndless() {
   });
   clearSceneDynamics();
   initPlayer();
+  spawnSquad(2, { x: 0, z: 8, yaw: 0 });
   stats = freshStats();
   wave = 0; score = 0; kills = 0;
   waveState = "idle";
@@ -2818,6 +3542,7 @@ async function startMission(m) {
   applyAtmosphere(m);
   clearSceneDynamics();
   initPlayer(m.playerStart, m.loadout);
+  spawnSquad(m.squad ?? 0, m.playerStart);
   stats = freshStats();
   score = 0; kills = 0;
   enterPlay();
@@ -2853,14 +3578,28 @@ function onMissionComplete() {
   el("aarDamage").textContent = Math.round(stats.damageTaken);
   el("aarDeaths").textContent = stats.deaths;
   el("aarLettersRow").classList.toggle("hidden", !stories.length);
+  el("aarSquadRow").classList.toggle("hidden", !squad.length);
+  el("aarSquad").textContent = `${squad.filter(m => m.state !== "dead").length} of ${squad.length} made it back` +
+    (stats.revives ? ` · ${stats.revives} revived by you` : "");
   el("aarLetters").textContent = `${stories.filter(s => s.found).length} of ${stories.length}`;
   el("debriefText").innerHTML = mission.debrief.map(p => `<p>${p}</p>`).join("");
 
   setTimeout(() => { el("hud").classList.add("hidden"); setScreen("debrief"); }, 2200);
 }
 
+function onSquadLost() {
+  if (document.pointerLockElement) document.exitPointerLock();
+  gameState = "kia";
+  beacon.visible = false;
+  el("kiaTitle").textContent = "Section lost";
+  el("kiaText").textContent = "Without your section the position can't be taken or held. Command pulls you back to the last secured position.";
+  setTimeout(() => { el("hud").classList.add("hidden"); setScreen("kia"); }, 1400);
+}
+
 function onPlayerDeath() {
   if (document.pointerLockElement) document.exitPointerLock();
+  el("kiaTitle").textContent = "Killed in action";
+  el("kiaText").textContent = "Your section pulls back to the last secured position.";
   if (mode === "campaign") {
     gameState = "kia";
     stats.deaths++;
@@ -3168,6 +3907,7 @@ function updatePlayer(dt) {
 function update(dt) {
   dt = Math.min(dt, 0.033);
   updateStories();
+  updateOrders(dt);
   updatePlayer(dt);
   camera.getWorldPosition(playerHead);
   player.supp = Math.max(0, player.supp - dt * 0.32);
@@ -3181,6 +3921,7 @@ function update(dt) {
 
   if (VM.mixer) VM.mixer.update(dt);
   updateEnemies(dt);
+  updateSquad(dt);
   updateCorpses(dt);
   updateGrenades(dt);
   updatePickups(dt);
@@ -3295,9 +4036,145 @@ if (SNAP.get("snapshot")) {
       at.y = groundY(at.x, at.z);
       player.invuln = 99; explode(at);
     }, Number(SNAP.get("blastAt") || 5000));
+    if (pose.includes("radial")) { Input.keys.KeyT = true; setTimeout(() => { Input.dy = -60; }, 800); }
+    if (pose.includes("contact")) setTimeout(() => {
+      player.invuln = 999; setInterval(() => { player.health = player.maxHealth; }, 200);
+      spawnEnemy("rifleman", { x: -14, z: 14, anchor: { x: -14, z: 14 }, leash: 0.01 });
+      spawnEnemy("rifleman", { x: -4, z: 10, anchor: { x: -4, z: 10 }, leash: 0.01 });
+    }, 2500);
     if (SNAP.get("test") === "flow") await runFlowTest();
     if (SNAP.get("test") === "combat") await runCombatTest();
+    if (SNAP.get("test") === "squad") await runSquadTest();
   })();
+}
+
+// Dev-only: section AI — formation, contact, cover, orders, down/revive, failure.
+async function runSquadTest() {
+  const log = (...a) => console.warn("[squad]", ...a);
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+  const P = () => yawObject.position;
+  const place = (x, z, yaw = 0, pitch = 0) => {
+    yawObject.position.set(x, groundY(x, z) + player.eyeH, z);
+    player.yaw = yaw; player.pitch = pitch;
+  };
+  const md = m => dist2D(m.group.position.x, m.group.position.z, P().x, P().z);
+  player.invuln = 999;
+  const heal = setInterval(() => { player.health = player.maxHealth; }, 200);
+  enemies.forEach(e => { e.alive = false; scene.remove(e.group); }); enemies = [];
+  log("0 section:", squad.map(m => `${m.callsign}@${md(m).toFixed(1)}m`).join(" "));
+
+  // 1. formation follows the player
+  place(0, 28);
+  await wait(5500);
+  log("1 follow: player moved 16 m ->", squad.map(m => `${m.callsign} ${md(m).toFixed(1)}m`).join(", "), "| all within 8 m:", squad.every(m => md(m) < 8));
+
+  // 2. contact: callout, cover, fire, kill
+  const barks = [];
+  const origLog = console.log;
+  console.log = (...a) => { if (String(a[0]).startsWith("[bark]")) barks.push(String(a[0])); origLog(...a); };
+  spawnEnemy("rifleman", { x: -16, z: 6, anchor: { x: -16, z: 6 }, leash: 0.01 });
+  const foe = enemies[enemies.length - 1];
+  const fe = new THREE.Vector3(-16, groundY(-16, 6) + 1.3, 6);
+  log("2 enemy in view of the section:", squad.map(m => `${m.callsign} ${hasLineOfSight(mateEye(m, true), fe)}`).join(", "));
+  let coverSeen = 0;
+  let killedAt = null;
+  for (let i = 0; i < 40 && foe.alive; i++) { await wait(500); coverSeen = Math.max(coverSeen, squad.filter(m => m.cover).length); }
+  if (!foe.alive) killedAt = true;
+  else { foe.alive = false; scene.remove(foe.group); enemies = enemies.filter(x => x !== foe); }
+  log("2 contact: callout", barks.find(b => /Contact|Enemy|Movement/.test(b)) || "none",
+      "| enemy killed by section:", !!killedAt, "| player kills", stats.kills,
+      "| mates that used cover:", coverSeen, "| barks", barks.length);
+
+  // 3. enemies pick a section-mate when he is the closest target in view
+  {
+    const m = squad[0];
+    m.group.position.set(-10, groundY(-10, 10), 10);
+    spawnEnemy("rifleman", { x: -10, z: -2, anchor: { x: -10, z: -2 }, leash: 0.01 });
+    const e = enemies[enemies.length - 1];
+    place(20, 40);
+    const tgt = pickEnemyTarget(e);
+    log("3 enemy 12 m from", m.callsign, "and ~45 m from player targets:", tgt === "player" ? "player" : tgt.callsign);
+    e.alive = false; scene.remove(e.group); enemies = enemies.filter(x => x !== e);
+    squadContactT = -99;
+  }
+
+  // 4. down and revive (player holds F)
+  {
+    place(0, 28);
+    await wait(2500);
+    const m = squad[1];
+    damageMate(m, 999);
+    await wait(300);
+    const helper = squad.find(o => o.reviveTarget === m);
+    log("4 down:", m.callsign, m.state, "| bleed-out", m.bleed.toFixed(0), "s | mate going to help:", helper ? helper.callsign : "none");
+    place(m.group.position.x + 1, m.group.position.z);
+    Input.keys.KeyF = true;
+    await wait(3200);
+    Input.keys.KeyF = false;
+    log("4b after holding F 3.2 s:", m.callsign, m.state, "hp", Math.round(m.hp), "| revives by player", stats.revives || 0);
+  }
+
+  // 5. orders
+  {
+    squadContactT = -99;
+    place(0, 28);
+    await wait(3000);
+    issueOrder("hold");
+    const holds = squad.map(m => ({ ...m.holdPoint }));
+    place(0, 12);
+    await wait(4000);
+    log("5a hold: player moved 16 m, mates drift from hold points:", squad.map((m, i) => dist2D(m.group.position.x, m.group.position.z, holds[i].x, holds[i].z).toFixed(1)).join(", "));
+
+    place(0, 28, 0, -0.03);
+    camera.updateMatrixWorld(true);
+    await wait(100);
+    issueOrder("push");
+    const pp = squadOrder.point;
+    await wait(1000);
+    log("5b debug", squad.map(m => `${m.callsign} st=${m.state} settled=${m.settled} cover=${!!m.cover} rev=${!!m.reviveTarget} pos=${m.group.position.x.toFixed(1)},${m.group.position.z.toFixed(1)}`).join(" | "), "threat", (squadClock - squadContactT).toFixed(1));
+    await wait(7000);
+    log("5b push to", pp.x.toFixed(1), pp.z.toFixed(1), "(", dist2D(0, 28, pp.x, pp.z).toFixed(0), "m out ) -> mates at", squad.map(m => dist2D(m.group.position.x, m.group.position.z, pp.x, pp.z).toFixed(1) + "m").join(", "));
+
+    place(0, 28, 0, -0.2);
+    await wait(100);
+    issueOrder("flank");
+    const fp = squadOrder.point;
+    await wait(9000);
+    log("5c flank point", fp.x.toFixed(1), fp.z.toFixed(1), "side", fp.side, "-> mates sideways of the player's line:", squad.map(m => (m.group.position.x).toFixed(1)).join(", "));
+    issueOrder("follow");
+    await wait(4000);
+    log("5d regroup -> distances", squad.map(m => md(m).toFixed(1)).join(", "));
+  }
+
+  // 6. friendly fire
+  {
+    const m = squad[0];
+    m.settled = true;
+    issueOrder("hold");
+    await wait(300);
+    const mx = m.group.position.x, mz = m.group.position.z;
+    place(mx, mz + 6, 0, 0);
+    const bp = mateBodyPoint(m);
+    camera.updateMatrixWorld(true);
+    const eye = camera.getWorldPosition(new THREE.Vector3());
+    player.pitch = Math.atan2(bp.y - eye.y, 6);
+    await wait(100);
+    const hp0 = m.hp;
+    const w = player.weapons[player.weaponIndex];
+    w.lastFire = 0;
+    fire(w, 0.016);
+    await wait(200);
+    log("6 player shot a mate:", m.callsign, "hp", Math.round(hp0), "->", Math.round(m.hp), "| bark", barks.filter(b => /fire/i.test(b)).pop() || "none");
+  }
+
+  // 7. losing the whole section fails the mission
+  {
+    squad.forEach(m => { if (m.state === "ok") damageMate(m, 999); m.bleed = 0.01; });
+    await wait(2500);
+    log("7 all mates bled out -> states", squad.map(m => m.state).join(","), "| screen", gameState, "|", el("kiaTitle").textContent);
+  }
+  console.log = origLog;
+  clearInterval(heal);
 }
 
 // Dev-only regression run of a mission's objective chain (main.js prints warnings).

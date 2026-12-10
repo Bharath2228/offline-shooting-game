@@ -315,3 +315,43 @@ kbd { font-family: var(--cond); font-weight: 600; font-size: 15px; letter-spacin
 #letterBody p { font-size: 17px; line-height: 1.6; margin: 0 0 12px; font-style: italic; }
 .letter-close { margin-top: 22px; font-size: 11px; letter-spacing: 0.25em; text-transform: uppercase; opacity: 0.6; }
 .letter-close .key { border-color: currentColor; }
+
+/* section: radio calls, status, orders */
+#radio {
+  position: absolute; left: 50%; bottom: 128px; transform: translateX(-50%);
+  width: min(640px, 70vw); text-align: center; pointer-events: none;
+}
+.radio-line {
+  font-size: 15px; color: var(--text); margin-top: 4px;
+  text-shadow: 0 1px 4px rgba(0,0,0,0.9); transition: opacity 0.8s;
+}
+.radio-line.fade { opacity: 0; }
+.radio-who { color: #9fd18a; font-weight: 700; letter-spacing: 0.12em; margin-right: 10px; font-size: 12px; }
+#squadPanel { position: absolute; left: 28px; bottom: 132px; width: 210px; font-size: 11px; letter-spacing: 0.16em; }
+#squadOrder { color: var(--accent); margin-bottom: 6px; }
+.mate-row { display: flex; justify-content: space-between; align-items: center; color: var(--text); margin: 3px 0; }
+.mate-row .mate-state { width: 90px; text-align: right; }
+.mate-row .mate-state i { display: block; height: 3px; background: #9fd18a; margin-left: auto; }
+.mate-row.down { color: #ff8a7a; }
+.mate-row.dead { color: rgba(236,231,220,0.35); text-decoration: line-through; }
+#radial {
+  position: absolute; left: 50%; top: 50%; width: 340px; height: 340px; transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+#radial.hidden { display: none; }
+#radial .radial-hub {
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+  font-size: 11px; letter-spacing: 0.3em; color: var(--accent);
+}
+#radial .wedge {
+  position: absolute; width: 130px; padding: 10px 0; text-align: center;
+  background: rgba(10,10,8,0.6); border: 1px solid rgba(236,231,220,0.18);
+  color: var(--text); font-size: 14px; font-weight: 600; letter-spacing: 0.2em; text-transform: uppercase;
+  transition: background 0.08s, border-color 0.08s;
+}
+#radial .wedge small { display: block; font-size: 10px; font-weight: 400; letter-spacing: 0.08em; text-transform: none; opacity: 0.6; margin-top: 3px; }
+#radial .wedge.on { background: rgba(217,181,106,0.28); border-color: var(--accent); }
+#radial .wedge[data-dir="up"] { left: 105px; top: 0; }
+#radial .wedge[data-dir="down"] { left: 105px; bottom: 0; }
+#radial .wedge[data-dir="left"] { left: 0; top: 145px; }
+#radial .wedge[data-dir="right"] { right: 0; top: 145px; }

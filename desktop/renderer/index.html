@@ -60,7 +60,8 @@
       <div><kbd>Q / E</kbd><span>Lean left / right</span></div>
       <div><kbd>G</kbd><span>Throw grenade</span></div>
       <div><kbd>B</kbd><span>Blind-fire over cover (crouched)</span></div>
-      <div><kbd>F</kbd><span>Read letters and notes you find</span></div>
+      <div><kbd>F</kbd><span>Read letters and notes; hold to revive a section-mate</span></div>
+      <div><kbd>T</kbd><span>Hold and flick the mouse to order your section</span></div>
       <div><kbd>Esc</kbd><span>Pause</span></div>
     </div>
     <p class="body-text">Get low. Crouching and going prone steady your aim and make you a smaller target;
@@ -108,8 +109,8 @@
 <div id="kia" class="screen side hidden">
   <div class="side-panel">
     <div class="eyebrow danger">STATUS</div>
-    <h2 class="screen-title">Killed in action</h2>
-    <p class="body-text">Your section pulls back to the last secured position.</p>
+    <h2 id="kiaTitle" class="screen-title">Killed in action</h2>
+    <p id="kiaText" class="body-text">Your section pulls back to the last secured position.</p>
     <nav class="menu-list">
       <button id="kiaRetryBtn" class="menu-item primary">Retry from checkpoint</button>
       <button id="kiaRestartBtn" class="menu-item">Restart mission</button>
@@ -131,6 +132,7 @@
       <tr><td>Hostiles neutralised</td><td id="aarKills"></td></tr>
       <tr><td>Damage taken</td><td id="aarDamage"></td></tr>
       <tr><td>Times killed in action</td><td id="aarDeaths"></td></tr>
+      <tr id="aarSquadRow"><td>Section</td><td id="aarSquad"></td></tr>
       <tr id="aarLettersRow"><td>Things found</td><td id="aarLetters"></td></tr>
     </table>
     <div class="section-label">After the battle</div>
@@ -201,6 +203,14 @@
     <div id="objProgress"></div>
   </div>
   <div id="toast" class="hidden"></div>
+  <div id="radio"></div>
+  <div id="squadPanel" class="hidden"><div id="squadOrder"></div><div id="squadRows"></div></div>
+  <div id="radial" class="hidden">
+    <div class="wedge" data-dir="up">Push<small>move to where you look</small></div>
+    <div class="wedge" data-dir="right">Flank<small>swing round the side</small></div>
+    <div class="wedge" data-dir="down">Regroup<small>back on me</small></div>
+    <div class="wedge" data-dir="left">Hold<small>stay and cover</small></div>
+  </div>
   <div id="interact" class="hidden"><span class="key">F</span><span id="interactText">Read</span></div>
 
   <div id="minimapBox">
