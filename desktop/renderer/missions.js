@@ -147,8 +147,161 @@ export const MISSIONS = [
     subtitle: "The first ridge",
     sector: "Dras sector",
     dateText: "June 1999",
-    available: false,
+    available: true,
     phase: 5,
+    seed: 613,
+    time: "day",
+    // the light moves through the afternoon as the section climbs (one entry per objective)
+    light: ["day", "day", "afternoon", "afternoon", "dusk"],
+    weather: { snow: 0, drift: 0.25, wind: [1.2, -0.6] },
+    loadout: [true, true, false, false],
+    squad: 3,
+    playerStart: { x: 2, z: 46, yaw: 0 },
+
+    // A steep spine climbed from the south. Gullies fall away on both sides,
+    // so the only way up is along the crest, past one position after another.
+    terrain: {
+      rise: 0.3, riseStart: 48, snowLine: 26,
+      features: [
+        { x: 0, z: 30, r: 13, h: 2 },
+        { x: 4, z: 8, r: 11, h: 3.5 },      // first sangar knoll
+        { x: -2, z: -16, r: 14, h: 3 },     // the shoulder
+        { x: 0, z: -40, r: 12, h: 5 },      // Tololing Top
+        { x: -26, z: 10, r: 15, h: -5 },    // western gully
+        { x: 27, z: -6, r: 15, h: -5.5 },   // eastern gully
+        { x: -24, z: -30, r: 13, h: -3 },
+        { x: 24, z: 30, r: 12, h: -3 },
+      ],
+      flatten: [
+        { x: 2, z: 46, r: 6 },
+        { x: -3, z: 24, r: 5 },
+        { x: 5, z: 7, r: 6 },
+        { x: -1, z: -17, r: 9 },
+        { x: 0, z: -39, r: 9 },
+      ],
+    },
+
+    briefing: [
+      "June 1999, Dras. Tololing rises straight off National Highway 1A, and from its crest the enemy has been directing artillery onto the one road that supplies every post from here to Siachen. Attack after attack up its bare slopes has been beaten back since the end of May.",
+      "Now the battalion goes again, with every gun in the sector behind it. Your section leads the climb up the spine: take the first sangar, hold it, clear the bunkers on the shoulder, and get onto the top before the light goes.",
+    ],
+    note: "Your section and its positions are fictional; the battle they are set in is not. The real assault on Tololing was made at night — this mission compresses it into one long afternoon.",
+
+    stories: [
+      {
+        // left by someone in one of the earlier attempts
+        x: -6, z: 20, rot: 0.4,
+        items: [
+          { id: "ammo_box", dx: 0, dz: 0, rot: 0.2 },
+          { id: "metal_jerrycan_green", dx: 0.8, dz: -0.2, rot: 1.1, tilt: 1.5 },
+          { id: "can_rusted", dx: -0.5, dz: 0.4, rot: 0 },
+        ],
+        letter: {
+          dx: 0.3, dz: 0.7,
+          title: "A page from a field notebook",
+          caption: "Torn out and weighted down under a flat stone.",
+          body: [
+            "Second time up this gully. Last night we got as far as the big rock before they found us with the machine gun. Their fire comes from above and both sides, and there is nothing to get behind except each other.",
+            "Water is short. The cold at night is worse than the firing.",
+            "If someone finds this — we were here. We got this far.",
+            "— Gopal",
+          ],
+        },
+      },
+      {
+        x: 3.5, z: -43.5, rot: 0.1,
+        items: [
+          { id: "wooden_military_crate", dx: 0, dz: 0, rot: 0 },
+          { id: "ammo_box", dx: 1.0, dz: 0.3, rot: 0.6 },
+          { id: "ammo_box", dx: 1.1, dz: -0.3, rot: 0.1 },
+        ],
+        letter: {
+          dx: -0.6, dz: 0.6, kind: "slate",
+          title: "A range card",
+          caption: "Pinned under a stone beside the machine-gun pit.",
+          body: [
+            "A sketch of the slope below, drawn with care: every bend in the gully, the big rock, the knoll with the sangar — each with a range written beside it in metres.",
+            "Fire for every approach had been worked out long before anyone came up it.",
+          ],
+        },
+      },
+    ],
+
+    structures: [
+      { kind: "bunker", x: 5, z: 6, w: 4, d: 2.4, h: 1.5 },
+      { kind: "sandbagLine", x: 0, z: 9, w: 4, rot: 0.3 },
+      { kind: "bunker", x: -8, z: -15, w: 4, d: 2.4, h: 1.5 },
+      { kind: "bunker", x: 7, z: -19, w: 3.6, d: 2.2, h: 1.4 },
+      { kind: "sandbagLine", x: -1, z: -12, w: 6, rot: -0.1 },
+      { kind: "bunker", x: -5, z: -38, w: 4.4, d: 2.6, h: 1.6 },
+      { kind: "bunker", x: 5, z: -41, w: 4, d: 2.4, h: 1.6 },
+      { kind: "sandbagLine", x: 0, z: -34, w: 7, rot: 0.05 },
+    ],
+
+    objectives: [
+      {
+        type: "reach",
+        text: "Climb the gully to the start line",
+        x: -3, z: 24, radius: 4,
+      },
+      {
+        type: "clear",
+        text: "Take the first sangar",
+        x: 4, z: 6, radius: 11,
+        enemies: [
+          { type: "rifleman", x: 3, z: 4 },
+          { type: "rifleman", x: 7, z: 4.5 },
+          { type: "rifleman", x: -2, z: 6 },
+          { type: "marksman", x: 2, z: -8 },
+        ],
+        leash: 6,
+      },
+      {
+        type: "survive",
+        text: "Hold the sangar — they will counter-attack down the ridge",
+        spawns: [
+          { x: -8, z: -24 }, { x: 8, z: -26 }, { x: 0, z: -30 }, { x: -18, z: -12 }, { x: 18, z: -14 },
+        ],
+        waves: [
+          ["rifleman", "rifleman", "charger", "rifleman"],
+          ["rifleman", "charger", "charger", "rifleman", "marksman"],
+        ],
+      },
+      {
+        type: "clear",
+        text: "Clear the bunkers on the shoulder",
+        x: 0, z: -16, radius: 13,
+        enemies: [
+          { type: "rifleman", x: -8, z: -17 },
+          { type: "rifleman", x: -5, z: -14 },
+          { type: "heavy", x: 7, z: -20.5 },
+          { type: "rifleman", x: 3, z: -13 },
+          { type: "marksman", x: 0, z: -30 },
+        ],
+        leash: 7,
+      },
+      {
+        type: "clear",
+        text: "Take Tololing Top",
+        x: 0, z: -39, radius: 12,
+        enemies: [
+          { type: "heavy", x: -5, z: -39.5 },
+          { type: "heavy", x: 5, z: -42.5 },
+          { type: "rifleman", x: -2, z: -35.5 },
+          { type: "rifleman", x: 3, z: -35.5 },
+          { type: "rifleman", x: -9, z: -42 },
+          { type: "marksman", x: 9, z: -46 },
+          { type: "charger", x: 0, z: -44 },
+        ],
+        leash: 6,
+      },
+    ],
+
+    debrief: [
+      "Tololing overlooks National Highway 1A near Dras. From the end of May 1999, units led by 18 Grenadiers attacked up its slopes again and again against positions sited above them, and paid heavily for every metre. Major Rajesh Singh Adhikari was killed leading one of those attacks on 30 May; he was awarded the Maha Vir Chakra posthumously.",
+      "On the night of 12–13 June, 2 Rajputana Rifles attacked behind one of the heaviest artillery fire plans of the war and took Tololing Top. Major Vivek Gupta, commanding the leading company, was killed in the assault and was also awarded the Maha Vir Chakra posthumously.",
+      "Tololing was the first major height retaken in the conflict. It turned the momentum of Operation Vijay, and the ridges beyond it — including Tiger Hill — followed over the next weeks.",
+    ],
   },
   {
     id: "tigerhill",

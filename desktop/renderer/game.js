@@ -661,6 +661,24 @@ const TIME_PRESETS = {
     fog: { color: 0x07090f, density: 0.0095 },
     exposure: 1.4, stars: true, disc: { color: 0xc9d4ee, size: 7, halo: 22 }, camp: 0,
   },
+  // clear high-altitude day: hard sun, deep blue overhead, thin haze
+  day: {
+    sky: [[0, "#1f4f8f"], [0.3, "#4f7fb8"], [0.45, "#a9bfd4"], [0.5, "#d8d6cc"], [0.53, "#c9b9a0"], [1, "#5a4a3c"]],
+    sun: { color: 0xfff1dc, intensity: 3.6, dir: [0.35, 0.85, 0.4] },
+    hemi: { sky: 0xb4c8e0, ground: 0x7a6248, intensity: 1.25 },
+    ambient: { color: 0xa8b4c8, intensity: 0.35 },
+    fog: { color: 0xc9cbc6, density: 0.0048 },
+    exposure: 1.0, stars: false, disc: { color: 0xfff6e0, size: 12, halo: 70 }, camp: 0,
+  },
+  // late afternoon: the sun drops toward the western ridges and warms
+  afternoon: {
+    sky: [[0, "#2a4c7c"], [0.3, "#5f84b0"], [0.44, "#c2b4a0"], [0.5, "#f1d0a0"], [0.53, "#d6ae84"], [1, "#5a4a3c"]],
+    sun: { color: 0xffd6a6, intensity: 3.3, dir: [0.75, 0.48, 0.45] },
+    hemi: { sky: 0xa8bcd4, ground: 0x705640, intensity: 1.2 },
+    ambient: { color: 0xa0a8b8, intensity: 0.33 },
+    fog: { color: 0xcdb9a0, density: 0.0055 },
+    exposure: 1.02, stars: false, disc: { color: 0xffe8c4, size: 14, halo: 80 }, camp: 0,
+  },
   dusk: {
     sky: [[0, "#27446e"], [0.3, "#5a7aa3"], [0.44, "#b9a796"], [0.5, "#f0c08c"], [0.53, "#d9a57a"], [1, "#5a4a3c"]],
     sun: { color: 0xffc58f, intensity: 3.0, dir: [0.7, 0.34, 0.6] },
@@ -684,14 +702,16 @@ let flarePlan = null; // { from: [{x,z}], interval: [min,max], timer }
 
 // Time of day, weather and flares for a mission (or the endless defence).
 function applyAtmosphere(def = {}) {
+  fogExtra = (def.weather?.snow ?? 0) * 0.004;
+  lightBlend = null;
   applyTimeOfDay(def.time ?? "night");
   weather.set(def.weather ?? {});
-  scene.fog.density += (def.weather?.snow ?? 0) * 0.004;
   flares.clear();
   flarePlan = def.flares ? { ...def.flares, timer: def.flares.first ?? 2 } : null;
 }
 
 function updateAtmosphere(dt) {
+  updateLight(dt);
   weather.update(dt, gameState === "playing" ? playerHead : yawObject.position);
   flares.update(dt, weather.state.wind);
   Audio_.setWind(clamp(weather.state.gust * (0.35 + weather.state.snow * 0.7 + weather.state.baseWind.length() * 0.08), 0, 1.4));
@@ -705,14 +725,61 @@ function updateAtmosphere(dt) {
   }
 }
 
+// Light can move through the day during a mission: presets are blended
+// (colours, intensities, sun direction; the two sky gradients cross-fade).
+let lightNow = null, lightBlend = null, fogExtra = 0;
+function lerpHex(a, b, t) { return new THREE.Color(a).lerp(new THREE.Color(b), t).getHex(); }
+function blendPresets(a, b, t) {
+  const L = (x, y) => x + (y - x) * t;
+  return {
+    sky: b.sky, skyFrom: a.skyFrom ? a.sky : a.sky, skyT: t,
+    sun: { color: lerpHex(a.sun.color, b.sun.color, t), intensity: L(a.sun.intensity, b.sun.intensity), dir: a.sun.dir.map((v, i) => L(v, b.sun.dir[i])) },
+    hemi: { sky: lerpHex(a.hemi.sky, b.hemi.sky, t), ground: lerpHex(a.hemi.ground, b.hemi.ground, t), intensity: L(a.hemi.intensity, b.hemi.intensity) },
+    ambient: { color: lerpHex(a.ambient.color, b.ambient.color, t), intensity: L(a.ambient.intensity, b.ambient.intensity) },
+    fog: { color: lerpHex(a.fog.color, b.fog.color, t), density: L(a.fog.density, b.fog.density) },
+    exposure: L(a.exposure, b.exposure), stars: t < 0.5 ? a.stars : b.stars,
+    disc: { color: lerpHex(a.disc.color, b.disc.color, t), size: L(a.disc.size, b.disc.size), halo: L(a.disc.halo, b.disc.halo) },
+    camp: L(a.camp, b.camp),
+  };
+}
+// move the light to another preset over `dur` seconds (0 = at once)
+function setLight(name, dur = 30) {
+  const to = TIME_PRESETS[name];
+  if (!to) return;
+  if (!dur || !lightNow) { lightBlend = null; applyTimeOfDay(name); return; }
+  // start from wherever the light is now (possibly mid-blend), as a plain preset
+  const from = lightNow.skyT !== undefined ? { ...lightNow, sky: lightNow.skyT > 0.5 ? lightNow.sky : lightNow.skyFrom } : lightNow;
+  lightBlend = { from, to, toName: name, t: 0, dur, acc: 1 };
+}
+function updateLight(dt) {
+  if (!lightBlend) return;
+  const b = lightBlend;
+  b.t = Math.min(1, b.t + dt / b.dur);
+  b.acc += dt;
+  if (b.t >= 1) { lightBlend = null; applyTimeOfDay(b.toName); return; }
+  if (b.acc < 0.25) return;
+  b.acc = 0;
+  const e = b.t * b.t * (3 - 2 * b.t);
+  applyPreset(blendPresets(b.from, b.to, e));
+}
+
 function applyTimeOfDay(name) {
-  const t = TIME_PRESETS[name] || TIME_PRESETS.night;
+  applyPreset(TIME_PRESETS[name] || TIME_PRESETS.night);
+}
+function applyPreset(t) {
+  lightNow = t;
   skyMesh.material.map.dispose();
   skyMesh.material.map = makeCanvasTexture(2, 512, (ctx, w, h) => {
-    const g = ctx.createLinearGradient(0, 0, 0, h);
-    t.sky.forEach(([o, c]) => g.addColorStop(o, c));
-    ctx.fillStyle = g;
-    ctx.fillRect(0, 0, w, h);
+    const paint = (stops, alpha) => {
+      const g = ctx.createLinearGradient(0, 0, 0, h);
+      stops.forEach(([o, c]) => g.addColorStop(o, c));
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, w, h);
+    };
+    if (t.skyT !== undefined) { paint(t.skyFrom, 1); paint(t.sky, t.skyT); }
+    else paint(t.sky, 1);
+    ctx.globalAlpha = 1;
   });
   skyMesh.material.needsUpdate = true;
 
@@ -733,7 +800,7 @@ function applyTimeOfDay(name) {
   ambient.color.setHex(t.ambient.color);
   ambient.intensity = t.ambient.intensity;
   scene.fog.color.setHex(t.fog.color);
-  scene.fog.density = t.fog.density;
+  scene.fog.density = t.fog.density + fogExtra;
   renderer.toneMappingExposure = t.exposure;
   stars.visible = t.stars;
   campLightBase = t.camp;
@@ -3119,9 +3186,10 @@ function objTarget() {
   return o && o.x !== undefined && o.type !== "survive" ? o : null;
 }
 
-function startObjective(i) {
+function startObjective(i, instantLight = false) {
   objIndex = i;
   const o = mission.objectives[i];
+  if (mission.light?.[i]) setLight(mission.light[i], instantLight ? 0 : 40);
   obj = { def: o, wave: 0, toSpawn: [], cooldown: 0, between: 0, done: false };
   if (o.type === "clear") {
     o.enemies.forEach(en => spawnEnemy(en.type, {
@@ -3243,7 +3311,7 @@ function restoreCheckpoint() {
   // back because the checkpoint's enemies respawn
   stats.kills = c.stats.kills;
   score = c.score; kills = c.kills;
-  startObjective(c.objIndex);
+  startObjective(c.objIndex, true);
 }
 
 let toastTimer = null;
@@ -3999,6 +4067,7 @@ if (SNAP.get("snapshot")) {
     if (SNAP.get("read")) setTimeout(() => { const st = stories[Number(SNAP.get("read")) - 1]; if (st) openLetter(st); }, 1500);
     // atmosphere overrides: time=assault&snow=0.8&wind=4,1&flares=1
     if (SNAP.get("time") || SNAP.get("snow")) {
+      if (mission) mission = { ...mission, light: null };
       const w = (SNAP.get("wind") || "2,0.6").split(",").map(Number);
       applyAtmosphere({
         time: SNAP.get("time") || mission?.time || "night",
@@ -4199,11 +4268,14 @@ async function runFlowTest() {
   await wait(500);
   log("4 retry ->", objIndex, "| alive", player.alive, "| defenders", enemies.length,
       "| player y above ground", (yawObject.position.y - groundY(yawObject.position.x, yawObject.position.z)).toFixed(2));
-  for (let i = 0; i < 30 && gameState === "playing"; i++) {
+  const seen = new Set();
+  for (let i = 0; i < 360 && gameState === "playing"; i++) {
     keepAlive();
+    if (!seen.has(objIndex)) { seen.add(objIndex); log(`  objective ${objIndex + 1}: ${el("objText").textContent} | light -> ${mission.light?.[objIndex] ?? mission.time}`); }
     enemies.forEach(e => e.alive && damageEnemy(e, 999));
     await wait(300);
   }
+  log("  end of loop: state", gameState, "| obj", objIndex, "| wave", obj?.wave, "toSpawn", obj?.toSpawn?.length, "between", obj?.between?.toFixed(1), "| enemies", enemies.length, "| squad", squad.map(m => m.state).join(","), "| kia title", el("kiaTitle").textContent);
   await wait(2600);
   log("5 debrief shown:", !el("debrief").classList.contains("hidden"), "|", el("aarTime").textContent,
       "|", el("debriefMedal").textContent, "| saved:", JSON.stringify(loadProgress().completed));
