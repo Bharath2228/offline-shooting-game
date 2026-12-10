@@ -454,6 +454,39 @@ const Audio_ = (() => {
     setTimeout(() => thud(260, 0.2, 0.12 * near), 40);
   }
 
+  // fast jet: a broadband roar that swells and sweeps past
+  function jetPass(distance) {
+    const ac = ensure(); const t0 = ac.currentTime;
+    const near = clamp(1 - distance / 200, 0.25, 1);
+    const src = ac.createBufferSource(); src.buffer = noiseBuffer(ac, 3.6);
+    const bp = ac.createBiquadFilter(); bp.type = "bandpass"; bp.Q.value = 0.7;
+    bp.frequency.setValueAtTime(400, t0);
+    bp.frequency.exponentialRampToValueAtTime(1800, t0 + 1.6);
+    bp.frequency.exponentialRampToValueAtTime(260, t0 + 3.4);
+    const lp = ac.createBiquadFilter(); lp.type = "lowpass"; lp.frequency.value = 5000;
+    const g = ac.createGain();
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.exponentialRampToValueAtTime(0.5 * near, t0 + 1.7);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + 3.5);
+    src.connect(bp).connect(lp).connect(g).connect(dry); g.connect(reverbSend);
+    src.start(t0);
+  }
+  // incoming shell: an airy rush falling in pitch just before impact
+  function shellWhistle(distance) {
+    const ac = ensure(); const t0 = ac.currentTime;
+    const near = clamp(1 - distance / 160, 0.2, 1);
+    const src = ac.createBufferSource(); src.buffer = noiseBuffer(ac, 1.7);
+    const bp = ac.createBiquadFilter(); bp.type = "bandpass"; bp.Q.value = 6;
+    bp.frequency.setValueAtTime(3200, t0);
+    bp.frequency.exponentialRampToValueAtTime(700, t0 + 1.5);
+    const g = ac.createGain();
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.exponentialRampToValueAtTime(0.16 * near, t0 + 1.2);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + 1.6);
+    src.connect(bp).connect(g).connect(dry);
+    src.start(t0);
+  }
+
   // short squelch + hiss for a section radio call
   function radioClick() {
     const ac = ensure(); const t0 = ac.currentTime;
@@ -477,7 +510,7 @@ const Audio_ = (() => {
   return {
     ensure, gunshot, weaponFire, reloadSound, hitSound, emptySound, enemyDeathSound, pickupSound,
     radioStinger, playerHurtSound, footstep, impactSound, bulletCrack, explosion, grenadePin, thud,
-    setWind, flareLaunch, flarePop, radioClick,
+    setWind, flareLaunch, flarePop, radioClick, jetPass, shellWhistle,
   };
 })();
 
@@ -670,6 +703,15 @@ const TIME_PRESETS = {
     fog: { color: 0xc9cbc6, density: 0.0048 },
     exposure: 1.0, stars: false, disc: { color: 0xfff6e0, size: 12, halo: 70 }, camp: 0,
   },
+  // first light over the ridges: cold blue with a pale band in the east
+  dawn: {
+    sky: [[0, "#18243f"], [0.32, "#3a4f78"], [0.45, "#8c95a8"], [0.5, "#d9b79a"], [0.53, "#9c8578"], [1, "#2e2824"]],
+    sun: { color: 0xffc9a0, intensity: 1.6, dir: [0.8, 0.18, -0.3] },
+    hemi: { sky: 0x7d8cab, ground: 0x3a3228, intensity: 0.9 },
+    ambient: { color: 0x6c7896, intensity: 0.35 },
+    fog: { color: 0x7f8494, density: 0.0068 },
+    exposure: 1.15, stars: false, disc: { color: 0xffdcc0, size: 14, halo: 60 }, camp: 0,
+  },
   // late afternoon: the sun drops toward the western ridges and warms
   afternoon: {
     sky: [[0, "#2a4c7c"], [0.3, "#5f84b0"], [0.44, "#c2b4a0"], [0.5, "#f1d0a0"], [0.53, "#d6ae84"], [1, "#5a4a3c"]],
@@ -718,7 +760,12 @@ function updateAtmosphere(dt) {
   if (flarePlan && gameState === "playing") {
     flarePlan.timer -= dt;
     if (flarePlan.timer <= 0) {
-      const pts = typeof flarePlan.from === "function" ? flarePlan.from() : flarePlan.from;
+      let pts = typeof flarePlan.from === "function" ? flarePlan.from() : flarePlan.from;
+      if (pts === "objective") {
+        // fired by the defenders, from above whatever the section is attacking
+        const t = mode === "campaign" ? objTarget() : null;
+        pts = t ? [{ x: t.x + rand(-8, 8), z: t.z - rand(4, 12) }] : [];
+      }
       if (pts.length) flares.launch(choice(pts));
       flarePlan.timer = rand(flarePlan.interval[0], flarePlan.interval[1]);
     }
@@ -1972,43 +2019,144 @@ function blastFactor(center, target, dist) {
   return obstacleDistance(center, dir, dist) < dist - 0.4 ? 0.22 : 1;
 }
 
-function explode(pos) {
-  const R = GRENADE_RADIUS;
+// o: { radius, scale (size of the effect), enemyDmg, playerDmg, coverR, fxOnly }
+function explode(pos, o = {}) {
+  const R = o.radius ?? GRENADE_RADIUS;
+  const S = o.scale ?? 1;
   const center = pos.clone(); center.y += 0.3;
 
-  blastLight.position.copy(center).y += 1;
-  blastLight.intensity = 60;
-  spawnParticles(center, 26, { speed: [3, 11], life: [0.5, 1.1], size: [0.06, 0.16], tex: sparkTex, gravity: -14, color: 0x5a4a38 });
-  spawnParticles(center, 12, { speed: [4, 14], life: [0.15, 0.35], size: [0.08, 0.2], tex: sparkTex, gravity: -4, color: 0xffd090 });
-  spawnParticles(center, 16, { speed: [0.6, 2.6], life: [2.2, 3.6], size: [1.1, 1.8], tex: smokeTex, gravity: 0.6, grow: 2.5, drag: 1.4, color: 0x8f877c, opacity: 0.6 });
-  const crater = new THREE.Mesh(new THREE.CircleGeometry(rand(1.2, 1.6), 14).rotateX(-Math.PI / 2),
+  blastLight.position.copy(center).y += 1 + S;
+  blastLight.intensity = Math.max(blastLight.intensity, 60 * S * S);
+  spawnParticles(center, Math.round(26 * S), { speed: [3 * S, 11 * S], life: [0.5, 1.1 * S], size: [0.06 * S, 0.16 * S], tex: sparkTex, gravity: -14, color: 0x5a4a38 });
+  spawnParticles(center, Math.round(12 * S), { speed: [4 * S, 14 * S], life: [0.15, 0.35], size: [0.08 * S, 0.2 * S], tex: sparkTex, gravity: -4, color: 0xffd090 });
+  spawnParticles(center, Math.round(16 * S), { speed: [0.6, 2.6 * S], life: [2.2, 3.6 * S], size: [1.1 * S, 1.8 * S], tex: smokeTex, gravity: 0.6, grow: 2.5, drag: 1.4, color: 0x8f877c, opacity: 0.6 });
+  const crater = new THREE.Mesh(new THREE.CircleGeometry(rand(1.2, 1.6) * S, 14).rotateX(-Math.PI / 2),
     new THREE.MeshBasicMaterial({ color: 0x1b1712, transparent: true, opacity: 0.55, depthWrite: false }));
   crater.position.set(pos.x, groundY(pos.x, pos.z) + 0.05, pos.z);
   scene.add(crater);
   decals.push(crater);
 
-  for (const e of enemies) {
-    if (!e.alive) continue;
-    const tgt = new THREE.Vector3(e.group.position.x, e.group.position.y + e.type.height * 0.5, e.group.position.z);
-    const d = center.distanceTo(tgt);
-    if (d < R) damageEnemy(e, 210 * Math.pow(1 - d / R, 1.2) * blastFactor(center, tgt, d));
-  }
-
   const chest = playerHead.clone(); chest.y -= 0.5;
   const pd = center.distanceTo(chest);
-  if (pd < R) damagePlayer(150 * Math.pow(1 - pd / R, 1.3) * blastFactor(center, chest, pd));
-  if (pd < R * 2.5) {
-    screenShake = Math.min(screenShake + (1 - pd / (R * 2.5)) * 1.6, 2.2);
-    player.supp = Math.min(1, player.supp + (1 - pd / (R * 2.5)) * 0.8);
+  if (!o.fxOnly) {
+    const eDmg = o.enemyDmg ?? 210, pDmg = o.playerDmg ?? 150;
+    for (const e of enemies) {
+      if (!e.alive) continue;
+      const tgt = new THREE.Vector3(e.group.position.x, e.group.position.y + e.type.height * 0.5, e.group.position.z);
+      const d = center.distanceTo(tgt);
+      if (d < R) damageEnemy(e, eDmg * Math.pow(1 - d / R, 1.2) * blastFactor(center, tgt, d), o.by ?? null);
+    }
+    for (const m of squad) {
+      if (m.state !== "ok") continue;
+      const tgt = mateBodyPoint(m);
+      const d = center.distanceTo(tgt);
+      if (d < R) damageMate(m, pDmg * 0.8 * Math.pow(1 - d / R, 1.3) * blastFactor(center, tgt, d));
+    }
+    if (pd < R) damagePlayer(pDmg * Math.pow(1 - pd / R, 1.3) * blastFactor(center, chest, pd));
+    const coverR = o.coverR ?? 4.5;
+    for (const c of covers) {
+      if (c.destroyed) continue;
+      const d = coverDistance(c, pos.x, pos.z);
+      if (d < coverR) damageCover(c, 380 * S * (1 - d / coverR));
+    }
+  }
+  const shakeR = R * 2.5 * Math.max(1, S);
+  if (pd < shakeR) {
+    screenShake = Math.min(screenShake + (1 - pd / shakeR) * 1.6 * Math.min(S, 1.6), 2.4);
+    player.supp = Math.min(1, player.supp + (1 - pd / shakeR) * 0.8);
+  }
+  Audio_.explosion(pd / Math.max(1, S * 0.8));
+}
+
+//////////////////////// FIRE SUPPORT + BARRAGE (Phase 6) ////////////////////////
+// C: mark the point you are looking at; after a short delay the guns (or an
+// aircraft, once it is light enough) put rounds onto it. Limited per mission.
+const STRIKE = {
+  artillery: { delay: 7, shots: 6, spread: 5.5, gap: 0.45, radius: 9, scale: 1.7, enemyDmg: 260, playerDmg: 170 },
+  air: { delay: 9, shots: 2, spread: 3, gap: 0.35, radius: 13, scale: 2.6, enemyDmg: 400, playerDmg: 220 },
+};
+let support = { artillery: 0, air: 0 };
+let strikesPending = [];
+let barrage = null; // { x, z, r, rate, t }
+const FIRE_CONTROL = { callsign: "Fire control" };
+const STRIKE_PILOT = { callsign: "Air" };
+
+function callStrike() {
+  const kind = support.air > 0 ? "air" : support.artillery > 0 ? "artillery" : null;
+  if (!kind) { showToast("NO FIRE SUPPORT LEFT"); return; }
+  const p = lookPoint(150);
+  const d = dist2D(p.x, p.z, yawObject.position.x, yawObject.position.z);
+  if (d < 14) { showToast("TOO CLOSE — PICK A TARGET FURTHER OUT"); return; }
+  support[kind]--;
+  const def = STRIKE[kind];
+  strikesPending.push({ x: p.x, z: p.z, kind, t: def.delay, shots: def.shots, gapT: 0, smokeT: 0, warned: false });
+  if (kind === "air") bark(STRIKE_PILOT, "Target marked. Inbound, one pass — keep your heads down.", 2);
+  else bark(FIRE_CONTROL, d < 30 ? "Fire mission — that's danger close! Shot, over." : choice(["Fire mission received. Shot, over.", "Roger, guns are laid. Shot, over."]), 2);
+  showToast(kind === "air" ? "AIR STRIKE MARKED" : "FIRE MISSION CALLED");
+  Audio_.radioClick();
+  updateSupportHud();
+}
+
+function updateSupport(dt) {
+  for (let i = strikesPending.length - 1; i >= 0; i--) {
+    const s = strikesPending[i];
+    const def = STRIKE[s.kind];
+    const at = new THREE.Vector3(s.x, groundY(s.x, s.z), s.z);
+    // red marker smoke rising from the target until the rounds land
+    s.smokeT -= dt;
+    if (s.smokeT <= 0 && s.t > -1) {
+      s.smokeT = 0.12;
+      spawnParticles(at.clone().setY(at.y + 0.4), 1, { speed: [0.2, 0.8], life: [2.5, 3.5], size: [0.6, 1.0], tex: smokeTex, gravity: 0.9, grow: 2.2, drag: 0.8, color: 0xb0443a, opacity: 0.55 });
+    }
+    s.t -= dt;
+    if (!s.warned && s.t <= (s.kind === "air" ? 2.8 : 1.6)) {
+      s.warned = true;
+      const pd = dist2D(s.x, s.z, yawObject.position.x, yawObject.position.z);
+      if (s.kind === "air") Audio_.jetPass(pd);
+      else { Audio_.shellWhistle(pd); bark(FIRE_CONTROL, "Splash, over.", 2); }
+    }
+    if (s.t > 0) continue;
+    s.gapT -= dt;
+    if (s.gapT <= 0 && s.shots > 0) {
+      s.shots--;
+      s.gapT = def.gap * rand(0.7, 1.3);
+      const a = rand(0, TAU), r = Math.sqrt(Math.random()) * def.spread;
+      const hit = new THREE.Vector3(s.x + Math.cos(a) * r, 0, s.z + Math.sin(a) * r);
+      hit.y = groundY(hit.x, hit.z);
+      explode(hit, { radius: def.radius, scale: def.scale, enemyDmg: def.enemyDmg, playerDmg: def.playerDmg, coverR: def.radius * 0.6 });
+    }
+    if (s.shots <= 0) strikesPending.splice(i, 1);
   }
 
-  for (const c of covers) {
-    if (c.destroyed) continue;
-    const d = coverDistance(c, pos.x, pos.z);
-    if (d < 4.5) damageCover(c, 380 * (1 - d / 4.5));
+  // scripted barrage on the heights (visual + sound; nobody is up there yet)
+  if (barrage) {
+    barrage.t -= dt;
+    if (barrage.t <= 0) {
+      barrage.t = rand(barrage.rate * 0.4, barrage.rate * 1.3);
+      const a = rand(0, TAU), r = Math.sqrt(Math.random()) * barrage.r;
+      const hit = new THREE.Vector3(barrage.x + Math.cos(a) * r, 0, barrage.z + Math.sin(a) * r);
+      hit.y = groundY(hit.x, hit.z);
+      explode(hit, { radius: 9, scale: 2.2, fxOnly: true });
+    }
   }
+}
 
-  Audio_.explosion(pd);
+function updateSupportHud() {
+  const total = support.artillery + support.air;
+  const elx = el("hudSupport");
+  elx.classList.toggle("hidden", !mission?.support);
+  const parts = [];
+  if (mission?.support) {
+    parts.push(`ARTY ${support.artillery}`);
+    if (support.air || objIndex >= (mission.support.airFrom ?? 0)) parts.push(`AIR ${support.air}`);
+  }
+  elx.textContent = parts.join(" · ");
+  elx.classList.toggle("spent", total === 0);
+}
+
+// out in the dark, nobody shoots straight until a flare goes up
+function darkMul() {
+  return mission?.night && flares.activeCount() === 0 && !(mission.light && mission.light[objIndex] === "dawn") ? 1.7 : 1;
 }
 
 //////////////////////// ENEMIES ////////////////////////
@@ -2202,7 +2350,7 @@ function shootAtPlayer(e, t) {
   _enemyDir.subVectors(target, from).normalize();
   _er.crossVectors(_enemyDir, _up).normalize();
   _eu.crossVectors(_er, _enemyDir).normalize();
-  const acc = t.accuracy * (player.moving ? 1.25 : 1);
+  const acc = t.accuracy * (player.moving ? 1.25 : 1) * darkMul();
   _enemyDir.addScaledVector(_er, rand(-acc, acc)).addScaledVector(_eu, rand(-acc, acc)).normalize();
 
   const along = new THREE.Vector3().subVectors(target, from).dot(_enemyDir);
@@ -2486,19 +2634,19 @@ function findCover(nx, nz, tx, tz, maxR, self) {
 const radial = { open: false, vx: 0, vy: 0, sel: null };
 const RADIAL_ORDERS = { up: "push", right: "flank", down: "follow", left: "hold" };
 
-function lookPoint() {
+function lookPoint(maxD = 45) {
   const origin = camera.getWorldPosition(new THREE.Vector3());
   const dir = camera.getWorldDirection(new THREE.Vector3());
-  let t = terrain ? terrain.rayHit(origin, dir, 60) : Infinity;
+  let t = terrain ? terrain.rayHit(origin, dir, maxD + 15) : Infinity;
   let p;
   if (isFinite(t)) p = origin.addScaledVector(dir, t);
   else {
     const f = new THREE.Vector3(dir.x, 0, dir.z).normalize();
     p = new THREE.Vector3(yawObject.position.x, 0, yawObject.position.z).addScaledVector(f, 30);
   }
-  // never more than 45 m out, always inside the arena
+  // never more than maxD out, always inside the arena
   const dx = p.x - yawObject.position.x, dz = p.z - yawObject.position.z, d = Math.hypot(dx, dz);
-  if (d > 45) { p.x = yawObject.position.x + dx / d * 45; p.z = yawObject.position.z + dz / d * 45; }
+  if (d > maxD) { p.x = yawObject.position.x + dx / d * maxD; p.z = yawObject.position.z + dz / d * maxD; }
   p.x = clamp(p.x, -ARENA_HALF + 3, ARENA_HALF - 3);
   p.z = clamp(p.z, -ARENA_HALF + 3, ARENA_HALF - 3);
   return { x: p.x, z: p.z };
@@ -2784,7 +2932,7 @@ function mateShoot(m) {
 
   _mr.crossVectors(_md, _up).normalize();
   _mu.crossVectors(_mr, _md).normalize();
-  const acc = MATE_ACCURACY * (m.moving ? 1.8 : 1) * (m.suppressed > 0 ? 1.6 : 1);
+  const acc = MATE_ACCURACY * (m.moving ? 1.8 : 1) * (m.suppressed > 0 ? 1.6 : 1) * darkMul();
   _md.addScaledVector(_mr, rand(-acc, acc)).addScaledVector(_mu, rand(-acc, acc)).normalize();
   const along = new THREE.Vector3().subVectors(target, from).dot(_md);
   const miss = from.clone().addScaledVector(_md, along).distanceTo(target);
@@ -2842,7 +2990,7 @@ function shootAtMate(e, t, m) {
   _enemyDir.subVectors(target, from).normalize();
   _er.crossVectors(_enemyDir, _up).normalize();
   _eu.crossVectors(_er, _enemyDir).normalize();
-  const acc = t.accuracy * (m.moving ? 1.3 : 1);
+  const acc = t.accuracy * (m.moving ? 1.3 : 1) * darkMul();
   _enemyDir.addScaledVector(_er, rand(-acc, acc)).addScaledVector(_eu, rand(-acc, acc)).normalize();
   const along = new THREE.Vector3().subVectors(target, from).dot(_enemyDir);
   const miss = from.clone().addScaledVector(_enemyDir, along).distanceTo(target);
@@ -3198,7 +3346,15 @@ function startObjective(i, instantLight = false) {
   } else if (o.type === "survive") {
     obj.toSpawn = [...o.waves[0]];
     obj.cooldown = 1.5;
+  } else if (o.type === "wait") {
+    obj.left = o.duration;
   }
+  barrage = o.barrage ? { ...o.barrage, t: 0.5 } : null;
+  if (mission.support?.airFrom === i && support.air === 0 && !obj.airGiven) {
+    support.air = mission.support.air ?? 1;
+    setTimeout(() => bark(STRIKE_PILOT, "First light. Air is on station — mark your target.", 2), 2500);
+  }
+  updateSupportHud();
   const t = objTarget();
   beacon.visible = !!t;
   if (t) beacon.position.set(t.x, groundY(t.x, t.z) + 30, t.z);
@@ -3226,7 +3382,11 @@ function updateObjective(dt) {
   let complete = false;
   let progress = "";
 
-  if (o.type === "reach") {
+  if (o.type === "wait") {
+    obj.left -= dt;
+    progress = `${o.waitText ?? "Moving in"} ${Math.max(0, Math.ceil(obj.left))} s`;
+    complete = obj.left <= 0;
+  } else if (o.type === "reach") {
     const d = dist2D(yawObject.position.x, yawObject.position.z, o.x, o.z);
     progress = `Distance: ${Math.max(0, Math.round(d - o.radius))} m`;
     complete = d <= o.radius;
@@ -3290,6 +3450,7 @@ function saveCheckpoint() {
     weaponIndex: player.weaponIndex,
     grenades: player.grenades,
     squad: squad.map(m => m.state !== "dead"),
+    support: { ...support },
     squadSize: squad.length,
     stats: { ...stats },
     score, kills,
@@ -3303,6 +3464,7 @@ function restoreCheckpoint() {
   initPlayer(c.pos, c.unlocked);
   // anyone alive at the checkpoint comes back; if nobody was, the whole section does
   spawnSquad(c.squadSize ?? 0, c.pos, c.squad && c.squad.some(Boolean) ? c.squad : null);
+  support = { ...(c.support || { artillery: 0, air: 0 }) };
   player.health = c.health;
   player.weapons.forEach((w, i) => { w.ammo = c.weapons[i].ammo; w.reserve = c.weapons[i].reserve; });
   player.weaponIndex = c.weaponIndex;
@@ -3547,6 +3709,7 @@ function saveBest() {
 
 function clearSceneDynamics() {
   flares.clear();
+  strikesPending = []; barrage = null;
   closeLetter();
   el("interact").classList.add("hidden");
   grenades.forEach(g => scene.remove(g.mesh)); grenades = [];
@@ -3611,6 +3774,7 @@ async function startMission(m) {
   clearSceneDynamics();
   initPlayer(m.playerStart, m.loadout);
   spawnSquad(m.squad ?? 0, m.playerStart);
+  support = { artillery: m.support?.artillery ?? 0, air: 0 };
   stats = freshStats();
   score = 0; kills = 0;
   enterPlay();
@@ -3913,6 +4077,7 @@ function updatePlayer(dt) {
   if (Math.abs(camera.fov - fov) > 0.01) { camera.fov = fov; camera.updateProjectionMatrix(); }
 
   if (P.KeyG) throwGrenade();
+  if (P.KeyC && mission?.support && player.alive) callStrike();
 
   if (Input.keys["Digit1"]) switchWeapon(0);
   if (Input.keys["Digit2"]) switchWeapon(1);
@@ -3990,6 +4155,7 @@ function update(dt) {
   if (VM.mixer) VM.mixer.update(dt);
   updateEnemies(dt);
   updateSquad(dt);
+  updateSupport(dt);
   updateCorpses(dt);
   updateGrenades(dt);
   updatePickups(dt);
@@ -4114,10 +4280,63 @@ if (SNAP.get("snapshot")) {
     if (SNAP.get("test") === "flow") await runFlowTest();
     if (SNAP.get("test") === "combat") await runCombatTest();
     if (SNAP.get("test") === "squad") await runSquadTest();
+    if (SNAP.get("test") === "strike") await runStrikeTest();
   })();
 }
 
 // Dev-only: section AI — formation, contact, cover, orders, down/revive, failure.
+async function runStrikeTest() {
+  const log = (...a) => console.warn("[strike]", ...a);
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+  const keep = () => { player.health = player.maxHealth; };
+  log("start: support", JSON.stringify(support), "| hud", el("hudSupport").textContent, "| barrage", !!barrage);
+  // let the barrage run a moment, then skip it
+  await wait(2500);
+  while (objIndex === 0) { if (obj.left > 0.2) obj.left = 0.2; await wait(200); }
+  log("barrage lifted -> obj", objIndex, "| barrage", !!barrage);
+  enemies.forEach(e => { e.alive = false; scene.remove(e.group); }); enemies = [];
+  // darkness: accuracy multiplier with and without a flare
+  log("dark accuracy x", darkMul().toFixed(2));
+  flares.launch({ x: 0, z: 20 });
+  await wait(1500);
+  log("under a flare x", darkMul().toFixed(2), "| flares up", flares.activeCount());
+  flares.clear();
+  // target 35 m ahead of the player, look straight at it, call it in
+  const px = yawObject.position.x, pz = yawObject.position.z;
+  const tx = px, tz = pz - 35;
+  spawnEnemy("rifleman", { x: tx, z: tz, anchor: { x: tx, z: tz }, leash: 0.5 });
+  const foe = enemies[enemies.length - 1];
+  spawnEnemy("heavy", { x: tx + 2.5, z: tz - 1, anchor: { x: tx + 2.5, z: tz - 1 }, leash: 0.5 });
+  const foe2 = enemies[enemies.length - 1];
+  yawObject.rotation.y = 0;
+  let lp;
+  for (let up = 0; up < 8; up += 0.5) {
+    pitchObject.rotation.x = Math.atan2(groundY(tx, tz) + up - playerHead.y, 35);
+    camera.updateMatrixWorld(true);
+    lp = lookPoint(150);
+    if (dist2D(lp.x, lp.z, tx, tz) < 4) break;
+  }
+  log("look point", lp.x.toFixed(1), lp.z.toFixed(1), "(target", tx, tz + ")");
+  callStrike();
+  log("called: support", JSON.stringify(support), "| pending", strikesPending.length, "| hud", el("hudSupport").textContent);
+  for (let i = 0; i < 40 && (foe.alive || foe2.alive || strikesPending.length); i++) { keep(); await wait(300); }
+  log("after fire mission: rifleman alive", foe.alive, "| heavy alive", foe2.alive, "| player hp", player.health.toFixed(0), "| pending", strikesPending.length);
+  // too close is refused
+  pitchObject.rotation.x = -0.9; await wait(100);
+  const before = support.artillery; callStrike();
+  log("too-close call refused:", support.artillery === before, "| toast", el("toast").textContent);
+  // air arrives at first light
+  enemies.forEach(e => { e.alive = false; scene.remove(e.group); }); enemies = [];
+  startObjective(4);
+  await wait(300);
+  log("first light: obj", objIndex, "| support", JSON.stringify(support), "| hud", el("hudSupport").textContent, "| light ->", lightBlend?.toName);
+  pitchObject.rotation.x = Math.atan2(groundY(px, pz - 40) - playerHead.y, 40);
+  const n0 = enemies.filter(e => e.alive).length;
+  callStrike();
+  for (let i = 0; i < 40 && strikesPending.length; i++) { keep(); await wait(300); }
+  log("air pass: defenders before", n0, "after", enemies.filter(e => e.alive).length, "| support", JSON.stringify(support));
+}
+
 async function runSquadTest() {
   const log = (...a) => console.warn("[squad]", ...a);
   const wait = ms => new Promise(r => setTimeout(r, ms));
@@ -4251,11 +4470,17 @@ async function runFlowTest() {
   const log = (...a) => console.warn("[flow]", ...a);
   const wait = ms => new Promise(r => setTimeout(r, ms));
   const keepAlive = () => { player.health = player.maxHealth; };
-  const o0 = mission.objectives[0];
+  if (mission.objectives[0].type === "wait") {
+    log("0 wait:", el("objText").textContent, "| barrage", !!barrage, "| support", JSON.stringify(support));
+    for (let i = 0; i < 100 && objIndex === 0; i++) { if (obj.left > 0.3) obj.left = 0.3; await wait(200); }
+    log("0 wait done ->", objIndex, "| air", support.air);
+  }
+  const o0 = mission.objectives[objIndex];
   yawObject.position.x = o0.x; yawObject.position.z = o0.z + 1;
   await wait(600);
   log("1 reach ->", objIndex, "|", el("objText").textContent, "| checkpoint at", checkpoint.objIndex);
-  for (let i = 0; i < 90 && objIndex === 1; i++) {
+  const holdIdx = objIndex;
+  for (let i = 0; i < 90 && objIndex === holdIdx; i++) {
     keepAlive();
     enemies.forEach(e => e.alive && damageEnemy(e, 999));
     await wait(300);

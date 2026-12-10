@@ -355,3 +355,7 @@ kbd { font-family: var(--cond); font-weight: 600; font-size: 15px; letter-spacin
 #radial .wedge[data-dir="down"] { left: 105px; bottom: 0; }
 #radial .wedge[data-dir="left"] { left: 0; top: 145px; }
 #radial .wedge[data-dir="right"] { right: 0; top: 145px; }
+
+#hudSupport { color: #e0a46a; }
+#stanceRow span { white-space: nowrap; }
+#hudSupport.spent { opacity: 0.4; }

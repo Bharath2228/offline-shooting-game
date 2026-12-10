@@ -309,8 +309,164 @@ export const MISSIONS = [
     subtitle: "The night assault",
     sector: "Dras sector",
     dateText: "July 1999",
-    available: false,
+    available: true,
     phase: 6,
+    seed: 4660,
+    time: "assault",
+    night: true,           // enemy and section fire is badly aimed until a flare is up
+    // moonless climb; first light comes up over the ridges for the final assault
+    light: ["assault", "assault", "assault", "assault", "dawn"],
+    weather: { snow: 0.12, drift: 0.35, wind: [2.2, 1.1] },
+    // the defenders put up flares over whatever you are attacking
+    flares: { from: "objective", interval: [13, 21], first: 30 },
+    loadout: [true, true, false, false],
+    squad: 3,
+    support: { artillery: 2, air: 1, airFrom: 4 },
+    playerStart: { x: -3, z: 47, yaw: 0 },
+
+    // Longer and steeper than Tololing: a broken spur, then a near-vertical
+    // face, then the summit ridge. The far side drops away into nothing.
+    terrain: {
+      rise: 0.42, riseStart: 50, snowLine: 18,
+      features: [
+        { x: -4, z: 30, r: 10, h: 2.5 },
+        { x: 6, z: 18, r: 9, h: -2.5 },     // a fold the spur bends around
+        { x: -6, z: 4, r: 12, h: 4.5 },     // the spur bunkers
+        { x: 2, z: -12, r: 9, h: 6 },       // the face
+        { x: 0, z: -38, r: 15, h: 7 },      // the summit
+        { x: -28, z: -4, r: 16, h: -7 },
+        { x: 28, z: -16, r: 16, h: -7 },
+        { x: 26, z: 30, r: 12, h: -4 },
+        { x: -26, z: 34, r: 12, h: -3 },
+      ],
+      flatten: [
+        { x: -3, z: 47, r: 6 },
+        { x: -2, z: 22, r: 5 },
+        { x: -6, z: 3, r: 8 },
+        { x: 1, z: -22, r: 6 },
+        { x: 0, z: -38, r: 10 },
+      ],
+    },
+
+    briefing: [
+      "July 1999, Dras. Tiger Hill is the highest point on the ridge line, and the last of the big heights overlooking the highway. Its faces are steep enough that it can only be climbed at night, and by men roped together.",
+      "The guns will hit the top before you move. Your section climbs the spur in the dark, clears the bunkers on it, gets up the face and holds there until first light — then goes for the summit. Fire support is yours to call (C) onto anything you can see. When the light comes up, so do the aircraft.",
+    ],
+    note: "Your section and its route are fictional, and the climb is shortened to fit; the battle it is set in is not.",
+
+    stories: [
+      {
+        // a rope and kit left by an earlier patrol where the face starts
+        x: 4, z: -4, rot: -0.3,
+        items: [
+          { id: "ammo_box", dx: 0, dz: 0, rot: 0.4 },
+          { id: "metal_jerrycan_green", dx: -0.7, dz: 0.3, rot: 0.2 },
+          { id: "vintage_radio_transceiver", dx: 0.6, dz: 0.5, rot: -0.8 },
+        ],
+        letter: {
+          dx: -0.1, dz: 0.8,
+          title: "A message pad",
+          caption: "Carbon copy of a radio log, the last entries in pencil.",
+          body: [
+            "0215 — Reached the rock. Rope fixed. Moving up.",
+            "0240 — Fire from the left, no casualties. Holding.",
+            "0310 — Two up the face. Others to follow on the rope.",
+            "0315 — If you are reading this, come up after us. It can be done.",
+          ],
+        },
+      },
+      {
+        x: -6, z: -41, rot: 0.5,
+        items: [
+          { id: "wooden_military_crate", dx: 0, dz: 0, rot: 0.1 },
+          { id: "Lantern_01", dx: 0.7, dz: 0.2, rot: 0 },
+          { id: "pot_enamel_01", dx: -0.6, dz: 0.5, rot: 0.6, tilt: 1.5 },
+        ],
+        letter: {
+          dx: 0.2, dz: 0.8, kind: "slate",
+          title: "A ration tally",
+          caption: "Scratched into the lid of a crate.",
+          body: [
+            "Rows of short strokes, one for each day, and beside them a second column for the water that came up the hill. The second column stops long before the first.",
+          ],
+        },
+      },
+    ],
+
+    structures: [
+      { kind: "sandbagLine", x: -2, z: 22, w: 3.5, rot: 0.2 },
+      { kind: "bunker", x: -8, z: 2, w: 4, d: 2.4, h: 1.5 },
+      { kind: "bunker", x: -1, z: 5, w: 3.6, d: 2.2, h: 1.4 },
+      { kind: "sandbagLine", x: -5, z: 8, w: 6, rot: -0.15 },
+      { kind: "sandbagLine", x: 1, z: -20, w: 5, rot: 0.1 },
+      { kind: "bunker", x: -6, z: -36, w: 4.4, d: 2.6, h: 1.6 },
+      { kind: "bunker", x: 6, z: -38, w: 4, d: 2.4, h: 1.6 },
+      { kind: "bunker", x: 0, z: -45, w: 4, d: 2.4, h: 1.6 },
+      { kind: "sandbagLine", x: 0, z: -31, w: 8, rot: 0 },
+    ],
+
+    objectives: [
+      {
+        type: "wait",
+        text: "The guns are firing on the summit — wait for the barrage to lift",
+        waitText: "Barrage lifts in",
+        duration: 18,
+        barrage: { x: 0, z: -40, r: 16, rate: 0.8 },
+      },
+      {
+        type: "reach",
+        text: "Climb the spur in the dark",
+        x: -2, z: 20, radius: 4,
+      },
+      {
+        type: "clear",
+        text: "Clear the bunkers on the spur",
+        x: -5, z: 4, radius: 12,
+        enemies: [
+          { type: "rifleman", x: -8, z: 0.5 },
+          { type: "rifleman", x: -1, z: 3.5 },
+          { type: "heavy", x: -5, z: 6.5 },
+          { type: "rifleman", x: 3, z: 1 },
+          { type: "marksman", x: 0, z: -14 },
+        ],
+        leash: 6,
+      },
+      {
+        type: "survive",
+        text: "Get up the face and hold until first light",
+        spawns: [
+          { x: -10, z: -34 }, { x: 10, z: -34 }, { x: 0, z: -44 }, { x: -18, z: -24 }, { x: 16, z: -26 },
+        ],
+        waves: [
+          ["rifleman", "rifleman", "charger", "rifleman"],
+          ["rifleman", "charger", "rifleman", "charger", "rifleman"],
+          ["rifleman", "heavy", "charger", "rifleman", "marksman"],
+        ],
+      },
+      {
+        type: "clear",
+        text: "First light — take the summit of Tiger Hill",
+        x: 0, z: -39, radius: 13,
+        enemies: [
+          { type: "heavy", x: -6, z: -37.5 },
+          { type: "heavy", x: 6, z: -39.5 },
+          { type: "heavy", x: 0, z: -46.5 },
+          { type: "rifleman", x: -3, z: -33 },
+          { type: "rifleman", x: 3, z: -33 },
+          { type: "rifleman", x: -10, z: -43 },
+          { type: "marksman", x: 10, z: -46 },
+          { type: "charger", x: 2, z: -42 },
+        ],
+        leash: 6,
+      },
+    ],
+
+    debrief: [
+      "Tiger Hill dominates the Dras sector and the highway below it. After Tololing fell, the defences on it were pounded for days by artillery, and the Indian Air Force, flying under Operation Safed Sagar, struck the positions on the heights.",
+      "On the night of 3–4 July 1999, 18 Grenadiers climbed for the summit while 8 Sikh secured the approaches on the western side. The leading team of the Ghatak commando platoon went up a near-vertical face to reach the bunkers above.",
+      "Grenadier Yogendra Singh Yadav, nineteen years old, was part of that leading team. Hit many times, he kept fighting and cleared positions on the way up. He was awarded the Param Vir Chakra, India's highest wartime gallantry award — the youngest ever to receive it — and he survived.",
+      "The capture of Tiger Hill was announced on 4 July. Fighting on its slopes went on for some days after, but the last great height in Dras was back in Indian hands.",
+    ],
   },
   {
     id: "khalubar",
