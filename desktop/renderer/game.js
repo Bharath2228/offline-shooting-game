@@ -3,6 +3,9 @@ import { EffectComposer } from "./vendor/postprocessing/EffectComposer.js";
 import { RenderPass } from "./vendor/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "./vendor/postprocessing/UnrealBloomPass.js";
 import { OutputPass } from "./vendor/postprocessing/OutputPass.js";
+import { MISSIONS } from "./missions.js";
+import { buildTerrain } from "./terrain.js";
+import { makeSandbagGeometry, makeStoneGeometries, loadBoulders } from "./props.js";
 
 /* ============================================================
    OPERATION SENTINEL — Offline 3D Tactical Outpost Defense
@@ -483,19 +486,22 @@ const muzzleLight = new THREE.PointLight(0xffdca0, 0, 8, 2);
 scene.add(muzzleLight);
 
 //////////////////////// SKY / ENVIRONMENT DRESSING ////////////////////////
+let skyMesh, moon, halo, stars;
 function buildSky() {
   const skyTex = makeSkyTexture();
   skyTex.wrapS = THREE.ClampToEdgeWrapping;
   skyTex.wrapT = THREE.ClampToEdgeWrapping;
   const skyGeo = new THREE.SphereGeometry(220, 24, 16);
-  const skyMat = new THREE.MeshBasicMaterial({ map: skyTex, side: THREE.BackSide, fog: false });
-  const sky = new THREE.Mesh(skyGeo, skyMat);
-  scene.add(sky);
+  // drawn first with no depth write, so distant terrain beyond the dome's radius still shows
+  const skyMat = new THREE.MeshBasicMaterial({ map: skyTex, side: THREE.BackSide, fog: false, depthWrite: false });
+  skyMesh = new THREE.Mesh(skyGeo, skyMat);
+  skyMesh.renderOrder = -1;
+  scene.add(skyMesh);
 
-  // moon sprite
-  const moonTex = makeSoftDotTexture("rgba(235,240,255,0.95)");
+  // moon sprite (doubles as the low sun disc at dusk)
+  const moonTex = makeSoftDotTexture("rgba(255,255,255,0.95)");
   const moonMat = new THREE.SpriteMaterial({ map: moonTex, fog: false, depthWrite: false });
-  const moon = new THREE.Sprite(moonMat);
+  moon = new THREE.Sprite(moonMat);
   moon.scale.set(26, 26, 1);
   moon.position.set(-90, 70, -110);
   scene.add(moon);
@@ -514,61 +520,100 @@ function buildSky() {
   }
   starGeo.setAttribute("position", new THREE.BufferAttribute(starPos, 3));
   const starMat = new THREE.PointsMaterial({ color: 0xffffff, size: 1.1, fog: false, transparent: true, opacity: 0.8 });
-  const stars = new THREE.Points(starGeo, starMat);
+  stars = new THREE.Points(starGeo, starMat);
   scene.add(stars);
 
   // halo glow around the moon for a softer, more atmospheric light source
-  const haloTex = makeSoftDotTexture("rgba(170,190,255,0.35)");
+  const haloTex = makeSoftDotTexture("rgba(255,255,255,0.35)");
   const haloMat = new THREE.SpriteMaterial({ map: haloTex, fog: false, depthWrite: false });
-  const halo = new THREE.Sprite(haloMat);
+  halo = new THREE.Sprite(haloMat);
   halo.scale.set(70, 70, 1);
   halo.position.copy(moon.position);
   scene.add(halo);
 }
 buildSky();
 
-function buildMountains() {
-  const segs = 64;
-  const geo = new THREE.CylinderGeometry(165, 190, 70, segs, 1, true);
-  const pos = geo.attributes.position;
-  for (let i = 0; i < pos.count; i++) {
-    const y = pos.getY(i);
-    if (y > 0) {
-      // jagged peaks with a couple of low-frequency bumps layered on noise
-      const angle = Math.atan2(pos.getZ(i), pos.getX(i));
-      const ridge = Math.sin(angle * 5) * 10 + Math.sin(angle * 11 + 1.3) * 6;
-      pos.setY(i, y + rand(4, 20) + ridge);
-    }
-  }
-  geo.computeVertexNormals();
-  const mat = new THREE.MeshBasicMaterial({ color: 0x0b0f16, side: THREE.BackSide, fog: true });
-  const mesh = new THREE.Mesh(geo, mat);
-  mesh.position.y = -8;
-  scene.add(mesh);
+// Lighting presets per mission. The sky is a vertical gradient painted to a
+// canvas (zenith at the top, horizon at the middle row of the sphere).
+const TIME_PRESETS = {
+  night: {
+    sky: [[0, "#060912"], [0.35, "#101a33"], [0.48, "#2b2f4a"], [0.52, "#4a4048"], [1, "#2a2420"]],
+    sun: { color: 0xbfd2ff, intensity: 1.15, dir: [-0.5, 0.75, -0.25] },
+    hemi: { sky: 0x5a7098, ground: 0x2a2418, intensity: 1.1 },
+    ambient: { color: 0x45557a, intensity: 0.7 },
+    fog: { color: 0x1c2436, density: 0.0075 },
+    exposure: 1.55, stars: true, disc: { color: 0xdfe8ff, size: 26, halo: 70 }, camp: 1.2,
+  },
+  dusk: {
+    sky: [[0, "#27446e"], [0.3, "#5a7aa3"], [0.44, "#b9a796"], [0.5, "#f0c08c"], [0.53, "#d9a57a"], [1, "#5a4a3c"]],
+    sun: { color: 0xffc58f, intensity: 3.0, dir: [0.7, 0.34, 0.6] },
+    hemi: { sky: 0x9db3d0, ground: 0x6a5440, intensity: 1.15 },
+    ambient: { color: 0x9aa6bb, intensity: 0.32 },
+    fog: { color: 0xc4ae95, density: 0.0062 },
+    exposure: 1.05, stars: false, disc: { color: 0xffe2b0, size: 16, halo: 90 }, camp: 0,
+  },
+};
+let campLightBase = 1.2;
 
-  // a second, slightly lighter closer ridge line for parallax depth
-  const geo2 = new THREE.CylinderGeometry(120, 140, 45, segs, 1, true);
-  const pos2 = geo2.attributes.position;
-  for (let i = 0; i < pos2.count; i++) {
-    const y = pos2.getY(i);
-    if (y > 0) {
-      const angle = Math.atan2(pos2.getZ(i), pos2.getX(i));
-      pos2.setY(i, y + rand(2, 12) + Math.sin(angle * 7 + 0.5) * 7);
-    }
-  }
-  geo2.computeVertexNormals();
-  const mat2 = new THREE.MeshBasicMaterial({ color: 0x141a24, side: THREE.BackSide, fog: true });
-  const mesh2 = new THREE.Mesh(geo2, mat2);
-  mesh2.position.y = -4;
-  scene.add(mesh2);
+function applyTimeOfDay(name) {
+  const t = TIME_PRESETS[name] || TIME_PRESETS.night;
+  skyMesh.material.map.dispose();
+  skyMesh.material.map = makeCanvasTexture(2, 512, (ctx, w, h) => {
+    const g = ctx.createLinearGradient(0, 0, 0, h);
+    t.sky.forEach(([o, c]) => g.addColorStop(o, c));
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, w, h);
+  });
+  skyMesh.material.needsUpdate = true;
+
+  const d = new THREE.Vector3(...t.sun.dir).normalize();
+  moonLight.color.setHex(t.sun.color);
+  moonLight.intensity = t.sun.intensity;
+  moonLight.position.copy(d).multiplyScalar(90);
+  moon.position.copy(d).multiplyScalar(200);
+  halo.position.copy(moon.position);
+  moon.material.color.setHex(t.disc.color);
+  halo.material.color.setHex(t.disc.color);
+  moon.scale.set(t.disc.size, t.disc.size, 1);
+  halo.scale.set(t.disc.halo, t.disc.halo, 1);
+
+  hemi.color.setHex(t.hemi.sky);
+  hemi.groundColor.setHex(t.hemi.ground);
+  hemi.intensity = t.hemi.intensity;
+  ambient.color.setHex(t.ambient.color);
+  ambient.intensity = t.ambient.intensity;
+  scene.fog.color.setHex(t.fog.color);
+  scene.fog.density = t.fog.density;
+  renderer.toneMappingExposure = t.exposure;
+  stars.visible = t.stars;
+  campLightBase = t.camp;
 }
-buildMountains();
+applyTimeOfDay("night");
 
 //////////////////////// LEVEL / OBSTACLES ////////////////////////
 const ARENA_HALF = 52;
 let obstacles = []; // {x,z,hw,hd, mesh}
 let blockerMeshes = [];
 let spawnMarkers = [];
+
+// everything a mission builds lives in levelGroup so the next mission can tear it down
+const levelGroup = new THREE.Group();
+scene.add(levelGroup);
+
+// seeded RNG for level layout: a mission rebuilds identically on every
+// restart, so checkpoints and replays see the same cover.
+function makeRng(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6D2B79F5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+let lrng = Math.random;
+function lrand(a, b) { return a + lrng() * (b - a); }
 
 //////////////////////// REAL PBR TEXTURES (CC0, Poly Haven) ////////////////////////
 const texLoader = new THREE.TextureLoader();
@@ -584,119 +629,177 @@ function loadPBR(prefix, repeat = 4) {
   return { map: diff, normalMap: nor, roughnessMap: rough };
 }
 
-const groundPBR = loadPBR("ground", 30);
-const bunkerPBR = loadPBR("bunker", 1.6);
-const rockPBR = loadPBR("rock", 1.2);
-const metalPBR = loadPBR("metal", 1.5);
+const terrainTex = {
+  scree: loadPBR("scree", 110),
+  cliff: loadPBR("cliff", 110),
+  snow: loadPBR("snow", 110),
+};
+const sandbagMat = new THREE.MeshStandardMaterial({ ...loadPBR("sandbag", 2), color: 0x8a8270, roughness: 1 });
+const stoneMat = new THREE.MeshStandardMaterial({ ...loadPBR("cliff", 1), color: 0xa39d92, roughness: 1 });
+const proxyMat = new THREE.MeshBasicMaterial({ visible: false });
+const sandbagGeo = makeSandbagGeometry();
+const stoneGeos = makeStoneGeometries(makeRng(77), 5);
 
-function addObstacleBox(x, z, w, d, h, mat, yBase = 0) {
-  const geo = new THREE.BoxGeometry(w, h, d);
-  const mesh = new THREE.Mesh(geo, mat);
-  mesh.position.set(x, yBase + h / 2, z);
-  mesh.rotation.y = rand(-0.08, 0.08);
-  mesh.castShadow = true;
-  mesh.receiveShadow = true;
-  scene.add(mesh);
+let boulderDefs = [];
+const assetsReady = loadBoulders(["moon_rock_02", "moon_rock_03", "moon_rock_06", "moon_rock_07"])
+  .then(b => { boulderDefs = b; })
+  .catch(err => console.warn("[props] boulders failed to load", err));
+
+let terrain = null;
+function groundY(x, z) { return terrain ? terrain.heightAt(x, z) : 0; }
+
+// Invisible collision + occlusion box: the AABB blocks movement, the mesh
+// stops bullets and line of sight. Visible detail (bags, stones) is instanced
+// separately so hundreds of pieces cost a handful of draw calls.
+function addBlocker(x, z, w, d, h, rot = 0, sink = 0.3) {
+  const y0 = groundY(x, z) - sink;
+  const geo = new THREE.BoxGeometry(w, h + sink, d);
+  geo.userData.levelOwned = true;
+  const mesh = new THREE.Mesh(geo, proxyMat);
+  mesh.position.set(x, y0 + (h + sink) / 2, z);
+  mesh.rotation.y = rot;
+  mesh.updateMatrixWorld();
+  levelGroup.add(mesh);
   blockerMeshes.push(mesh);
-  obstacles.push({ x, z, hw: w / 2 + 0.15, hd: d / 2 + 0.15, mesh });
+  const c = Math.abs(Math.cos(rot)), s = Math.abs(Math.sin(rot));
+  obstacles.push({ x, z, hw: (w * c + d * s) / 2 + 0.15, hd: (w * s + d * c) / 2 + 0.15, mesh });
 }
 
-function buildGround() {
-  const geo = new THREE.PlaneGeometry(ARENA_HALF * 2 + 20, ARENA_HALF * 2 + 20);
-  geo.rotateX(-Math.PI / 2);
-  const mat = new THREE.MeshStandardMaterial({ ...groundPBR, roughness: 1, metalness: 0 });
-  const ground = new THREE.Mesh(geo, mat);
-  ground.receiveShadow = true;
-  scene.add(ground);
+let sandbagInst = [], stoneInst = [], boulderInst = [];
+const _p = new THREE.Vector3(), _q = new THREE.Quaternion(), _e = new THREE.Euler(), _s = new THREE.Vector3();
+function instanceMatrix(x, y, z, rx, ry, rz, sx, sy, sz) {
+  _p.set(x, y, z);
+  _q.setFromEuler(_e.set(rx, ry, rz));
+  _s.set(sx, sy, sz);
+  return new THREE.Matrix4().compose(_p, _q, _s);
 }
 
-function buildPerimeter() {
-  // low concrete border wall (collision) + barbed wire visual (non-blocking)
-  const wallMat = new THREE.MeshStandardMaterial({ ...bunkerPBR, roughness: 0.95 });
-  const t = 1.2;
-  const H = ARENA_HALF;
-  addObstacleBox(0, -H, H * 2, t, 1.6, wallMat);
-  addObstacleBox(0, H, H * 2, t, 1.6, wallMat);
-  addObstacleBox(-H, 0, t, H * 2, 1.6, wallMat);
-  addObstacleBox(H, 0, t, H * 2, 1.6, wallMat);
-
-  // barbed wire fence just inside, purely decorative
-  const postMat = new THREE.MeshStandardMaterial({ ...metalPBR, roughness: 0.6, metalness: 0.7 });
-  const wireMat = new THREE.LineBasicMaterial({ color: 0x1a1a1a });
-  const fenceR = H - 3;
-  const postCount = 48;
-  for (let i = 0; i < postCount; i++) {
-    const a = (i / postCount) * TAU;
-    const x = Math.cos(a) * fenceR, z = Math.sin(a) * fenceR;
-    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 1.4, 5), postMat);
-    post.position.set(x, 0.7, z);
-    post.castShadow = true;
-    scene.add(post);
+// sandbags laid in running bond along a segment
+function sandbagWall(x0, z0, x1, z1, layers) {
+  const len = Math.hypot(x1 - x0, z1 - z0);
+  const ang = Math.atan2(z1 - z0, x1 - x0);
+  const n = Math.max(1, Math.round(len / 0.56));
+  for (let L = 0; L < layers; L++) {
+    const off = (L % 2) * 0.5;
+    for (let i = 0; i < n - (L % 2); i++) {
+      const t = (i + 0.5 + off) / n;
+      const x = x0 + (x1 - x0) * t + lrand(-0.02, 0.02);
+      const z = z0 + (z1 - z0) * t + lrand(-0.02, 0.02);
+      const y = groundY(x, z) + 0.07 + L * 0.185;
+      sandbagInst.push(instanceMatrix(x, y, z, lrand(-0.05, 0.05), -ang + lrand(-0.07, 0.07), lrand(-0.05, 0.05), 1, lrand(0.92, 1.08), 1));
+    }
   }
-  const wirePts = [];
-  for (let i = 0; i <= postCount; i++) {
-    const a = (i / postCount) * TAU;
-    wirePts.push(new THREE.Vector3(Math.cos(a) * fenceR, 1.1, Math.sin(a) * fenceR));
-  }
-  const wireGeo = new THREE.BufferGeometry().setFromPoints(wirePts);
-  scene.add(new THREE.Line(wireGeo, wireMat));
+  addBlocker((x0 + x1) / 2, (z0 + z1) / 2, len, 0.42, 0.1 + layers * 0.185, -ang);
 }
 
-function buildWatchtower() {
-  const legMat = new THREE.MeshStandardMaterial({ ...metalPBR, roughness: 0.7, metalness: 0.5 });
-  const platMat = new THREE.MeshStandardMaterial({ ...metalPBR, roughness: 0.75, metalness: 0.4 });
-  const baseX = -ARENA_HALF + 7, baseZ = -ARENA_HALF + 7;
-  const legOffsets = [[-1.6, -1.6], [1.6, -1.6], [-1.6, 1.6], [1.6, 1.6]];
-  legOffsets.forEach(([ox, oz]) => {
-    const leg = new THREE.Mesh(new THREE.BoxGeometry(0.3, 7, 0.3), legMat);
-    leg.position.set(baseX + ox, 3.5, baseZ + oz);
-    leg.castShadow = true;
-    scene.add(leg);
-  });
-  const platform = new THREE.Mesh(new THREE.BoxGeometry(4.2, 0.3, 4.2), platMat);
-  platform.position.set(baseX, 7.1, baseZ);
-  platform.castShadow = true; platform.receiveShadow = true;
-  scene.add(platform);
-  const roofMat = new THREE.MeshStandardMaterial({ color: 0x23201a, roughness: 0.9 });
-  const roof = new THREE.Mesh(new THREE.ConeGeometry(3.2, 1.6, 4), roofMat);
-  roof.position.set(baseX, 8.7, baseZ);
-  roof.rotation.y = Math.PI / 4;
-  roof.castShadow = true;
-  scene.add(roof);
-  // collision for the tower base (so it feels solid up close)
-  obstacles.push({ x: baseX, z: baseZ, hw: 2.0, hd: 2.0, mesh: null });
-}
-
-function buildBunkersAndRocks() {
-  const bunkerMat = new THREE.MeshStandardMaterial({ ...bunkerPBR, roughness: 1 });
-  const rockMat = new THREE.MeshStandardMaterial({ ...rockPBR, roughness: 1 });
-
-  const cols = 6, rows = 6;
-  const cell = (ARENA_HALF * 2 - 16) / cols;
+// dry-stone breastwork ("sangar") — how the heights above Kargil were fortified
+function stoneWall(x0, z0, x1, z1, height, thick = 0.9) {
+  const len = Math.hypot(x1 - x0, z1 - z0);
+  const ang = Math.atan2(z1 - z0, x1 - x0);
+  const ux = Math.cos(ang), uz = Math.sin(ang), vx = -uz, vz = ux;
+  const rows = Math.max(1, Math.round(height / 0.26));
   for (let r = 0; r < rows; r++) {
-    for (let c = 0; c < cols; c++) {
-      if (Math.random() < 0.52) continue;
-      const cx = -ARENA_HALF + 8 + c * cell + rand(2, cell - 6);
-      const cz = -ARENA_HALF + 8 + r * cell + rand(2, cell - 6);
-      if (Math.hypot(cx, cz) < 9) continue; // keep spawn clear
-      if (Math.hypot(cx - (-ARENA_HALF + 7), cz - (-ARENA_HALF + 7)) < 6) continue; // keep tower clear
-
-      if (Math.random() < 0.6) {
-        const w = rand(2.0, 3.2), d = rand(0.9, 1.3), h = rand(0.9, 1.1);
-        addObstacleBox(cx, cz, w, d, h, bunkerMat);
-      } else {
-        const s = rand(0.7, 1.5);
-        const geo = new THREE.IcosahedronGeometry(s, 0);
-        const mesh = new THREE.Mesh(geo, rockMat);
-        mesh.position.set(cx, s * 0.5, cz);
-        mesh.rotation.set(rand(0, TAU), rand(0, TAU), rand(0, TAU));
-        mesh.castShadow = true; mesh.receiveShadow = true;
-        scene.add(mesh);
-        blockerMeshes.push(mesh);
-        obstacles.push({ x: cx, z: cz, hw: s * 0.9, hd: s * 0.9, mesh });
+    const depthN = r < rows - 1 ? 2 : 1;
+    for (let k = 0; k < depthN; k++) {
+      const across = depthN === 1 ? 0 : (k - 0.5) * thick * 0.5;
+      for (let a = lrand(0, 0.3); a < len; a += lrand(0.42, 0.6)) {
+        const x = x0 + ux * a + vx * across + lrand(-0.05, 0.05);
+        const z = z0 + uz * a + vz * across + lrand(-0.05, 0.05);
+        const y = groundY(x, z) + 0.1 + r * 0.25;
+        const sc = lrand(0.2, 0.3);
+        stoneInst[Math.floor(lrng() * stoneInst.length)].push(
+          instanceMatrix(x, y, z, lrand(-0.2, 0.2), lrand(0, TAU), lrand(-0.2, 0.2), sc * lrand(0.9, 1.25), sc * lrand(0.85, 1.15), sc));
       }
     }
   }
+  addBlocker((x0 + x1) / 2, (z0 + z1) / 2, len, thick, height, -ang);
+}
+
+function addBoulder(x, z, targetSize) {
+  if (!boulderDefs.length) return;
+  const bi = Math.floor(lrng() * boulderDefs.length);
+  const b = boulderDefs[bi];
+  const k = targetSize / Math.max(b.size.x, b.size.z);
+  const sy = k * lrand(0.8, 1.15);
+  const rot = lrand(0, TAU);
+  const y = groundY(x, z) - b.size.y * sy * 0.18;
+  boulderInst[bi].push(instanceMatrix(x, y, z, 0, rot, 0, k, sy, k));
+  const foot = Math.max(b.size.x, b.size.z) * k * 0.72;
+  addBlocker(x, z, foot, foot, b.size.y * sy * 0.82, 0, 0);
+}
+
+// small loose stones on the ground: no collision, pure surface detail
+function scatterRubble(count, keepClear) {
+  for (let i = 0; i < count; i++) {
+    const x = lrand(-ARENA_HALF + 2, ARENA_HALF - 2), z = lrand(-ARENA_HALF + 2, ARENA_HALF - 2);
+    if (keepClear.some(k => Math.hypot(x - k.x, z - k.z) < k.r * 0.6)) continue;
+    const sc = lrand(0.05, 0.16);
+    stoneInst[Math.floor(lrng() * stoneInst.length)].push(
+      instanceMatrix(x, groundY(x, z) + sc * 0.2, z, lrand(-0.3, 0.3), lrand(0, TAU), lrand(-0.3, 0.3), sc, sc * lrand(0.7, 1.2), sc));
+  }
+}
+
+// mission-authored set pieces
+function buildStructure(s) {
+  if (s.kind === "sandbagRing") {
+    const n = 10;
+    const pts = [];
+    for (let i = 0; i <= n; i++) {
+      const a = (i / n) * TAU;
+      pts.push({ a, x: s.x + Math.cos(a) * s.r, z: s.z + Math.sin(a) * s.r });
+    }
+    for (let i = 0; i < n; i++) {
+      const mid = (pts[i].a + pts[i + 1].a) / 2;
+      const rel = Math.atan2(Math.sin(mid - Math.PI / 2), Math.cos(mid - Math.PI / 2));
+      if (Math.abs(rel) < (s.gapAngle ?? 0) / 2) continue; // the rear entrance
+      sandbagWall(pts[i].x, pts[i].z, pts[i + 1].x, pts[i + 1].z, 6);
+    }
+  } else if (s.kind === "sandbagLine") {
+    const r = s.rot ?? 0, hw = s.w / 2;
+    sandbagWall(s.x - Math.cos(r) * hw, s.z + Math.sin(r) * hw, s.x + Math.cos(r) * hw, s.z - Math.sin(r) * hw, 5);
+  } else if (s.kind === "bunker") {
+    // stone sangar, open at the back (north, away from the attacker)
+    const hw = s.w / 2, hd = s.d / 2, h = s.h;
+    stoneWall(s.x - hw, s.z + hd, s.x + hw, s.z + hd, h);
+    stoneWall(s.x - hw, s.z - hd, s.x - hw, s.z + hd, h * 0.9);
+    stoneWall(s.x + hw, s.z - hd, s.x + hw, s.z + hd, h * 0.9);
+  }
+}
+
+function buildScatteredCover(keepClear) {
+  const cols = 7, rows = 7;
+  const cell = (ARENA_HALF * 2 - 12) / cols;
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      if (lrng() < 0.45) continue;
+      const cx = -ARENA_HALF + 6 + c * cell + lrand(1, cell - 2);
+      const cz = -ARENA_HALF + 6 + r * cell + lrand(1, cell - 2);
+      if (keepClear.some(k => Math.hypot(cx - k.x, cz - k.z) < k.r)) continue;
+      if (lrng() < 0.65) {
+        addBoulder(cx, cz, lrand(1.3, 3.0));
+        if (lrng() < 0.5) addBoulder(cx + lrand(-2, 2), cz + lrand(-2, 2), lrand(0.6, 1.2));
+      } else {
+        // a fallen-in stone heap
+        const ang = lrand(0, TAU), len = lrand(2, 3.5);
+        stoneWall(cx, cz, cx + Math.cos(ang) * len, cz + Math.sin(ang) * len, lrand(0.5, 0.8));
+      }
+    }
+  }
+}
+
+function flushInstances() {
+  const add = (geo, mat, list) => {
+    if (!list.length) return;
+    const im = new THREE.InstancedMesh(geo, mat, list.length);
+    list.forEach((m, i) => im.setMatrixAt(i, m));
+    im.castShadow = true;
+    im.receiveShadow = true;
+    im.computeBoundingSphere();
+    levelGroup.add(im);
+  };
+  add(sandbagGeo, sandbagMat, sandbagInst);
+  stoneGeos.forEach((g, i) => add(g, stoneMat, stoneInst[i]));
+  boulderDefs.forEach((b, i) => add(b.geometry, b.material, boulderInst[i]));
 }
 
 function computeSpawnMarkers() {
@@ -709,14 +812,52 @@ function computeSpawnMarkers() {
   }
 }
 
-function buildLevel() {
-  buildGround();
-  buildPerimeter();
-  buildWatchtower();
-  buildBunkersAndRocks();
-  computeSpawnMarkers();
+function clearLevel() {
+  levelGroup.traverse(o => {
+    if (o.isInstancedMesh) o.dispose();
+    else if (o.geometry && o.geometry.userData.levelOwned) o.geometry.dispose();
+    if (o.material && o.material.userData && o.material.userData.levelOwned) o.material.dispose();
+  });
+  levelGroup.clear();
+  obstacles = [];
+  blockerMeshes = [];
 }
-buildLevel();
+
+const ENDLESS_TERRAIN = { flatten: [{ x: 0, z: 0, r: 12 }], snowLine: 22 };
+
+// mission = null builds the endless-defense outpost
+function buildLevel(mission) {
+  clearLevel();
+  const seed = mission ? mission.seed : (Date.now() & 0x7fffffff);
+  lrng = makeRng(seed);
+
+  const tdef = mission?.terrain ?? ENDLESS_TERRAIN;
+  terrain = buildTerrain({ ...tdef, seed: tdef.seed ?? seed }, terrainTex);
+  terrain.mesh.geometry.userData.levelOwned = true;
+  terrain.mesh.material.userData.levelOwned = true;
+  levelGroup.add(terrain.mesh);
+
+  sandbagInst = [];
+  stoneInst = stoneGeos.map(() => []);
+  boulderInst = boulderDefs.map(() => []);
+
+  const keepClear = [];
+  if (mission) {
+    mission.structures.forEach(buildStructure);
+    keepClear.push({ x: mission.playerStart.x, z: mission.playerStart.z, r: 6 });
+    mission.structures.forEach(s => keepClear.push({ x: s.x, z: s.z, r: (s.r ?? Math.max(s.w ?? 0, s.d ?? 0) / 2) + 4 }));
+    mission.objectives.forEach(o => { if (o.x !== undefined) keepClear.push({ x: o.x, z: o.z, r: 5 }); });
+  } else {
+    keepClear.push({ x: 0, z: 0, r: 10 });
+    sandbagWall(-4, -5, 4, -5, 5);
+  }
+  buildScatteredCover(keepClear);
+  scatterRubble(420, keepClear);
+  flushInstances();
+  computeSpawnMarkers();
+  campLight.position.set(6, groundY(6, 6) + 1.2, 6);
+}
+buildLevel(null);
 
 //////////////////////// COLLISION HELPERS ////////////////////////
 function resolveCircleObstacles(pos, radius) {
@@ -736,11 +877,14 @@ function resolveCircleObstacles(pos, radius) {
 }
 
 const _raycaster = new THREE.Raycaster();
+// nearest blocker along the ray: cover boxes (raycast) or the ground itself (heightfield march)
 function obstacleDistance(origin, dir, maxDist) {
   _raycaster.set(origin, dir);
   _raycaster.far = maxDist;
   const hits = _raycaster.intersectObjects(blockerMeshes, false);
-  return hits.length ? hits[0].distance : Infinity;
+  const box = hits.length ? hits[0].distance : Infinity;
+  const ground = terrain ? terrain.rayHit(origin, dir, Math.min(maxDist, box)) : Infinity;
+  return Math.min(box, ground);
 }
 function hasLineOfSight(fromPos, toPos) {
   const dir = new THREE.Vector3().subVectors(toPos, fromPos);
@@ -876,9 +1020,10 @@ const player = {
   timeSinceDamage: 999,
 };
 
-function initPlayer() {
-  yawObject.position.set(0, 0, 8);
-  player.yaw = 0; // faces toward -Z, i.e. toward arena center from z=8
+function initPlayer(start = { x: 0, z: 8, yaw: 0 }, loadout = [true, true, false, false]) {
+  player.eyeH = player.eyeStand;
+  yawObject.position.set(start.x, groundY(start.x, start.z) + player.eyeStand, start.z);
+  player.yaw = start.yaw; // yaw 0 faces -Z ("north")
   player.pitch = 0;
   player.health = player.maxHealth; player.stamina = player.maxStamina;
   player.alive = true; player.invuln = 0; player.crouching = false;
@@ -888,7 +1033,7 @@ function initPlayer() {
     def, ammo: def.magSize, reserve: Math.floor(def.reserveMax * 0.6),
     reloading: false, reloadT: 0, lastFire: -9999, heat: 0, _firedThisClick: false, _emptyClickT: 0,
   }));
-  player.unlocked = [true, true, false, false];
+  player.unlocked = [...loadout];
   player.weaponIndex = 0;
   buildGunMesh();
 }
@@ -977,7 +1122,8 @@ function spawnBlood(pos) {
   geo.rotateX(-Math.PI / 2);
   const mat = new THREE.MeshBasicMaterial({ color: 0x3a0f0f, transparent: true, opacity: 0.55, depthWrite: false });
   const decal = new THREE.Mesh(geo, mat);
-  decal.position.set(pos.x + rand(-0.3, 0.3), 0.02, pos.z + rand(-0.3, 0.3));
+  const dx = pos.x + rand(-0.3, 0.3), dz = pos.z + rand(-0.3, 0.3);
+  decal.position.set(dx, groundY(dx, dz) + 0.04, dz);
   scene.add(decal);
   decals.push(decal);
   if (decals.length > 80) scene.remove(decals.shift());
@@ -1012,7 +1158,7 @@ function updateEffects(dt) {
     p.spr.position.z += p.vz * dt;
     p.life -= dt;
     p.spr.material.opacity = clamp(p.life / p.maxLife, 0, 1);
-    if (p.spr.position.y < 0 || p.life <= 0) { scene.remove(p.spr); particles.splice(i, 1); }
+    if (p.spr.position.y < groundY(p.spr.position.x, p.spr.position.z) || p.life <= 0) { scene.remove(p.spr); particles.splice(i, 1); }
   }
   for (let i = casings.length - 1; i >= 0; i--) {
     const c = casings[i];
@@ -1022,7 +1168,8 @@ function updateEffects(dt) {
     c.mesh.position.z += c.vz * dt;
     c.mesh.rotation.x += c.vrx * dt;
     c.mesh.rotation.y += c.vry * dt;
-    if (c.mesh.position.y < 0.01) { c.mesh.position.y = 0.01; c.vy = 0; c.vx *= 0.8; c.vz *= 0.8; }
+    const floor = groundY(c.mesh.position.x, c.mesh.position.z) + 0.01;
+    if (c.mesh.position.y < floor) { c.mesh.position.y = floor; c.vy = 0; c.vx *= 0.8; c.vz *= 0.8; }
     c.life -= dt;
     if (c.life <= 0) { scene.remove(c.mesh); casings.splice(i, 1); }
   }
@@ -1059,6 +1206,8 @@ function fire(w, dt) {
 
   const pellets = def.pellets || 1;
   let pierceLeft = def.pierce || 0;
+  let anyHit = false;
+  stats.shotsFired++;
 
   for (let p = 0; p < pellets; p++) {
     _dir.copy(_fwd)
@@ -1090,6 +1239,7 @@ function fire(w, dt) {
       break;
     }
     pierceLeft = localPierce;
+    if (didHitEnemy) anyHit = true;
 
     const endPoint = new THREE.Vector3().copy(_origin).addScaledVector(_dir, endDist);
     spawnTracer(_origin, endPoint, def.tracerColor);
@@ -1099,6 +1249,7 @@ function fire(w, dt) {
     }
   }
 
+  if (anyHit) stats.shotsHit++;
   spawnCasing(new THREE.Vector3(_origin.x, _origin.y - 0.1, _origin.z));
   muzzleFlashTimer = 0.05;
   muzzleLight.position.copy(_origin).addScaledVector(_fwd, 0.4);
@@ -1219,11 +1370,14 @@ function updateHpSprite(hpUI, pct) {
   tex.needsUpdate = true;
 }
 
-function spawnEnemy(typeName) {
+// opts: { x, z } fixed position (else a random perimeter marker),
+// anchor + leash: a defender that holds its ground instead of chasing,
+// tag: which objective spawned it (objectives count their own survivors)
+function spawnEnemy(typeName, opts = {}) {
   const t = ENEMY_TYPES[typeName];
-  const m = choice(spawnMarkers);
+  const m = opts.x !== undefined ? opts : choice(spawnMarkers);
   const { group, bodyMat } = buildEnemyMesh(t);
-  group.position.set(m.x, 0, m.z);
+  group.position.set(m.x, groundY(m.x, m.z), m.z);
   scene.add(group);
 
   const hpUI = makeHpSprite();
@@ -1244,6 +1398,7 @@ function spawnEnemy(typeName) {
     lastFire: performance.now() + rand(0, 600),
     telegraphing: false, telegraphT: 0, laser,
     hitFlash: 0,
+    anchor: opts.anchor || null, leash: opts.leash || 0, tag: opts.tag ?? null,
   });
 }
 
@@ -1254,10 +1409,11 @@ function damageEnemy(e, dmg) {
   showHitmarker();
   if (e.hp <= 0 && e.alive) {
     e.alive = false;
-    spawnBlood(new THREE.Vector3(e.group.position.x, e.type.height * 0.5, e.group.position.z));
+    spawnBlood(new THREE.Vector3(e.group.position.x, e.group.position.y + e.type.height * 0.5, e.group.position.z));
     Audio_.enemyDeathSound();
     score += e.type.score;
     kills++;
+    stats.kills++;
     maybeDropPickup(e.group.position.x, e.group.position.z);
     scene.remove(e.group);
     if (e.laser) scene.remove(e.laser);
@@ -1267,6 +1423,7 @@ function damageEnemy(e, dmg) {
 function damagePlayer(dmg) {
   if (!player.alive || player.invuln > 0) return;
   player.health -= dmg;
+  stats.damageTaken += Math.min(dmg, player.health + dmg);
   player.invuln = 0.15;
   player.timeSinceDamage = 0;
   flashVignette();
@@ -1280,8 +1437,9 @@ function damagePlayer(dmg) {
 
 const _enemyDir = new THREE.Vector3();
 function shootAtPlayer(e, t) {
-  const from = new THREE.Vector3(e.group.position.x, e.type.height * 0.75, e.group.position.z);
-  const to = new THREE.Vector3(yawObject.position.x, yawObject.position.y + (player.crouching ? player.eyeCrouch : player.eyeStand), yawObject.position.z);
+  const from = new THREE.Vector3(e.group.position.x, e.group.position.y + e.type.height * 0.75, e.group.position.z);
+  // aim at the chest, not the eyes
+  const to = new THREE.Vector3(yawObject.position.x, yawObject.position.y - 0.35, yawObject.position.z);
   _enemyDir.subVectors(to, from).normalize();
   _enemyDir.x += rand(-t.accuracy, t.accuracy);
   _enemyDir.z += rand(-t.accuracy, t.accuracy);
@@ -1306,8 +1464,8 @@ function updateEnemies(dt) {
     const angle = Math.atan2(dx, dz);
     e.group.rotation.y = angle;
 
-    const eyePos = new THREE.Vector3(e.group.position.x, t.height * 0.75, e.group.position.z);
-    const playerEye = new THREE.Vector3(playerPos2.x, player.crouching ? player.eyeCrouch : player.eyeStand, playerPos2.z);
+    const eyePos = new THREE.Vector3(e.group.position.x, e.group.position.y + t.height * 0.75, e.group.position.z);
+    const playerEye = yawObject.position.clone();
     const hasLOS = hasLineOfSight(eyePos, playerEye);
 
     if (t.melee) {
@@ -1382,8 +1540,18 @@ function updateEnemies(dt) {
       }
     }
 
+    // defenders stay inside their position instead of chasing across the map
+    if (e.anchor) {
+      const ad = dist2D(e.group.position.x, e.group.position.z, e.anchor.x, e.anchor.z);
+      if (ad > e.leash) {
+        e.group.position.x = e.anchor.x + ((e.group.position.x - e.anchor.x) / ad) * e.leash;
+        e.group.position.z = e.anchor.z + ((e.group.position.z - e.anchor.z) / ad) * e.leash;
+      }
+    }
+
     e.group.position.x = clamp(e.group.position.x, -ARENA_HALF + 2, ARENA_HALF - 2);
     e.group.position.z = clamp(e.group.position.z, -ARENA_HALF + 2, ARENA_HALF - 2);
+    e.group.position.y = groundY(e.group.position.x, e.group.position.z);
 
     if (e.hitFlash > 0) { e.hitFlash -= dt; e.bodyMat.emissive.setHex(0x888888); }
     else e.bodyMat.emissive.setHex(0x000000);
@@ -1409,7 +1577,7 @@ function maybeDropPickup(x, z) {
   if (Math.random() < 0.12) {
     const type = Math.random() < 0.5 ? "ammo" : "health";
     const mesh = makePickupMesh(type);
-    mesh.position.set(x, 0.5, z);
+    mesh.position.set(x, groundY(x, z) + 0.5, z);
     scene.add(mesh);
     pickups.push({ x, z, type, mesh, life: 16, phase: rand(0, TAU) });
   }
@@ -1423,7 +1591,7 @@ function spawnWavePickups() {
     if (!safe) continue;
     const type = Math.random() < 0.4 ? "health" : "ammo";
     const mesh = makePickupMesh(type);
-    mesh.position.set(x, 0.5, z);
+    mesh.position.set(x, groundY(x, z) + 0.5, z);
     scene.add(mesh);
     pickups.push({ x, z, type, mesh, life: 22, phase: rand(0, TAU) });
   }
@@ -1432,7 +1600,7 @@ function updatePickups(dt) {
   for (let i = pickups.length - 1; i >= 0; i--) {
     const p = pickups[i];
     p.phase += dt * 2;
-    p.mesh.position.y = 0.5 + Math.sin(p.phase) * 0.12;
+    p.mesh.position.y = groundY(p.x, p.z) + 0.5 + Math.sin(p.phase) * 0.12;
     p.mesh.rotation.y += dt * 1.4;
     p.life -= dt;
     if (player.alive && dist2D(p.x, p.z, yawObject.position.x, yawObject.position.z) < player.radius + 0.9) {
@@ -1450,9 +1618,17 @@ function updatePickups(dt) {
   }
 }
 
-//////////////////////// WAVES ////////////////////////
+//////////////////////// WAVES (endless defense) ////////////////////////
 let wave = 0, score = 0, kills = 0;
 let waveState = "idle", waveTimer = 0, toSpawn = [], spawnCooldown = 0;
+
+// "endless" (the original wave survival) or "campaign" (mission + objectives)
+let mode = "endless";
+
+function freshStats() {
+  return { shotsFired: 0, shotsHit: 0, kills: 0, damageTaken: 0, deaths: 0, time: 0 };
+}
+let stats = freshStats();
 
 function startWave() {
   wave++;
@@ -1494,6 +1670,183 @@ function updateWaveLogic(dt) {
   }
 }
 
+//////////////////////// CAMPAIGN: OBJECTIVES + CHECKPOINTS ////////////////////////
+let mission = null;
+let objIndex = 0;
+let obj = null;        // runtime state of the active objective
+let checkpoint = null; // snapshot restored on "retry from checkpoint"
+
+const beaconMat = new THREE.MeshBasicMaterial({
+  color: 0xffe6b8, transparent: true, opacity: 0.22, depthWrite: false, blending: THREE.AdditiveBlending, fog: false,
+});
+const beacon = new THREE.Mesh(new THREE.CylinderGeometry(0.6, 0.6, 60, 12, 1, true), beaconMat);
+beacon.position.y = 30;
+beacon.visible = false;
+scene.add(beacon);
+
+function objTarget() {
+  const o = mission && mission.objectives[objIndex];
+  return o && o.x !== undefined && o.type !== "survive" ? o : null;
+}
+
+function startObjective(i) {
+  objIndex = i;
+  const o = mission.objectives[i];
+  obj = { def: o, wave: 0, toSpawn: [], cooldown: 0, between: 0, done: false };
+  if (o.type === "clear") {
+    o.enemies.forEach(en => spawnEnemy(en.type, {
+      x: en.x, z: en.z, anchor: { x: en.x, z: en.z }, leash: o.leash, tag: i,
+    }));
+  } else if (o.type === "survive") {
+    obj.toSpawn = [...o.waves[0]];
+    obj.cooldown = 1.5;
+  }
+  const t = objTarget();
+  beacon.visible = !!t;
+  if (t) beacon.position.set(t.x, groundY(t.x, t.z) + 30, t.z);
+  el("objText").textContent = o.text;
+  el("objCount").textContent = `${i + 1} / ${mission.objectives.length}`;
+  const panel = el("objectivePanel");
+  panel.classList.remove("obj-new");
+  void panel.offsetWidth;
+  panel.classList.add("obj-new");
+}
+
+function survivePick(o) {
+  const px = yawObject.position.x, pz = yawObject.position.z;
+  const far = o.spawns.filter(s => dist2D(s.x, s.z, px, pz) > 22);
+  return choice(far.length ? far : o.spawns);
+}
+
+function aliveTagged() {
+  return enemies.filter(e => e.alive && e.tag === objIndex).length;
+}
+
+function updateObjective(dt) {
+  if (!obj || obj.done) return;
+  const o = obj.def;
+  let complete = false;
+  let progress = "";
+
+  if (o.type === "reach") {
+    const d = dist2D(yawObject.position.x, yawObject.position.z, o.x, o.z);
+    progress = `Distance: ${Math.max(0, Math.round(d - o.radius))} m`;
+    complete = d <= o.radius;
+  } else if (o.type === "clear") {
+    const n = aliveTagged();
+    progress = `Hostiles remaining: ${n}`;
+    complete = n === 0;
+  } else if (o.type === "survive") {
+    if (obj.between > 0) {
+      obj.between -= dt;
+      progress = `Next attack in ${Math.ceil(obj.between)} s`;
+      if (obj.between <= 0) {
+        obj.toSpawn = [...o.waves[obj.wave]];
+        obj.cooldown = 0;
+        showWaveBanner("MOVEMENT ON THE RIDGE");
+        Audio_.radioStinger();
+      }
+    } else {
+      obj.cooldown -= dt;
+      if (obj.cooldown <= 0 && obj.toSpawn.length) {
+        const s = survivePick(o);
+        spawnEnemy(obj.toSpawn.pop(), { x: s.x + rand(-2, 2), z: s.z + rand(-2, 2), tag: objIndex });
+        obj.cooldown = rand(0.6, 1.4);
+      }
+      const n = aliveTagged() + obj.toSpawn.length;
+      progress = `Attack ${obj.wave + 1} of ${o.waves.length} — hostiles: ${n}`;
+      if (n === 0) {
+        obj.wave++;
+        if (obj.wave >= o.waves.length) complete = true;
+        else obj.between = 6;
+      }
+    }
+  }
+
+  el("objProgress").textContent = progress;
+  if (complete) completeObjective();
+}
+
+function completeObjective() {
+  obj.done = true;
+  beacon.visible = false;
+  Audio_.radioStinger();
+  if (objIndex + 1 >= mission.objectives.length) {
+    showWaveBanner("MISSION COMPLETE");
+    onMissionComplete();
+    return;
+  }
+  showWaveBanner("OBJECTIVE COMPLETE");
+  spawnWavePickups();
+  startObjective(objIndex + 1);
+  saveCheckpoint();
+}
+
+function saveCheckpoint() {
+  checkpoint = {
+    objIndex,
+    pos: { x: yawObject.position.x, z: yawObject.position.z, yaw: player.yaw },
+    health: Math.max(player.health, player.maxHealth * 0.6),
+    weapons: player.weapons.map(w => ({ ammo: w.ammo, reserve: w.reserve })),
+    unlocked: [...player.unlocked],
+    weaponIndex: player.weaponIndex,
+    stats: { ...stats },
+    score, kills,
+  };
+  if (objIndex > 0) showToast("CHECKPOINT REACHED");
+}
+
+function restoreCheckpoint() {
+  const c = checkpoint;
+  clearSceneDynamics();
+  initPlayer(c.pos, c.unlocked);
+  player.health = c.health;
+  player.weapons.forEach((w, i) => { w.ammo = c.weapons[i].ammo; w.reserve = c.weapons[i].reserve; });
+  player.weaponIndex = c.weaponIndex;
+  // time, shots, damage and deaths stay cumulative across retries; kills roll
+  // back because the checkpoint's enemies respawn
+  stats.kills = c.stats.kills;
+  score = c.score; kills = c.kills;
+  startObjective(c.objIndex);
+}
+
+let toastTimer = null;
+function showToast(text) {
+  const t = el("toast");
+  t.textContent = text;
+  t.classList.remove("hidden");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.add("hidden"), 2400);
+}
+
+//////////////////////// CAMPAIGN PROGRESS (saved locally) ////////////////////////
+const PROGRESS_KEY = "sentinel_campaign_v1";
+const MEDAL_RANK = { Bronze: 1, Silver: 2, Gold: 3 };
+
+function loadProgress() {
+  try { return JSON.parse(localStorage.getItem(PROGRESS_KEY)) || { completed: {} }; }
+  catch { return { completed: {} }; }
+}
+function saveProgress(p) { localStorage.setItem(PROGRESS_KEY, JSON.stringify(p)); }
+
+function missionUnlocked(i, progress) {
+  const m = MISSIONS[i];
+  if (!m.available) return false;
+  return i === 0 || !!progress.completed[MISSIONS[i - 1].id];
+}
+
+function awardMedal(s) {
+  const acc = s.shotsFired ? s.shotsHit / s.shotsFired : 0;
+  if (s.deaths === 0 && acc >= 0.35) return "Gold";
+  if (s.deaths <= 1 && acc >= 0.2) return "Silver";
+  return "Bronze";
+}
+
+function fmtTime(sec) {
+  const m = Math.floor(sec / 60), s = Math.floor(sec % 60);
+  return `${m}:${String(s).padStart(2, "0")}`;
+}
+
 //////////////////////// UI HELPERS ////////////////////////
 const el = id => document.getElementById(id);
 function showWaveBanner(text) {
@@ -1514,52 +1867,103 @@ const mmCtx = minimapCanvas.getContext("2d");
 const MINIMAP_ENEMY_COLOR = {
   rifleman: "#e0534a", charger: "#ff9a3d", heavy: "#c23a5a", marksman: "#b06af0",
 };
+// Heading-up circular minimap centred on the player, ~45 m radius.
+const MINIMAP_RANGE = 45;
 function updateMinimap() {
-  const S = minimapCanvas.width;
-  const scale = S / (ARENA_HALF * 2);
-  const toMx = x => S / 2 + x * scale;
-  const toMz = z => S / 2 + z * scale;
+  const S = minimapCanvas.width, c = S / 2;
+  const k = c / MINIMAP_RANGE;
+  const px = yawObject.position.x, pz = yawObject.position.z;
+  const cy = Math.cos(player.yaw), sy = Math.sin(player.yaw);
+  const toMap = (x, z) => {
+    const dx = x - px, dz = z - pz;
+    return [c + (dx * cy - dz * sy) * k, c + (dx * sy + dz * cy) * k];
+  };
 
   mmCtx.clearRect(0, 0, S, S);
-  mmCtx.fillStyle = "rgba(20,26,16,0.5)";
-  mmCtx.fillRect(0, 0, S, S);
+  mmCtx.save();
+  mmCtx.beginPath(); mmCtx.arc(c, c, c, 0, TAU); mmCtx.clip();
 
-  // obstacles, faint
-  mmCtx.fillStyle = "rgba(160,150,110,0.35)";
+  // range rings
+  mmCtx.strokeStyle = "rgba(236,231,220,0.08)";
+  mmCtx.lineWidth = 1;
+  [0.33, 0.66].forEach(f => { mmCtx.beginPath(); mmCtx.arc(c, c, c * f, 0, TAU); mmCtx.stroke(); });
+
+  // cover
+  mmCtx.fillStyle = "rgba(236,231,220,0.22)";
   for (const o of obstacles) {
-    const mx = toMx(o.x), mz = toMz(o.z);
-    const mw = Math.max(2, o.hw * 2 * scale), mh = Math.max(2, o.hd * 2 * scale);
-    mmCtx.fillRect(mx - mw / 2, mz - mh / 2, mw, mh);
+    const [mx, my] = toMap(o.x, o.z);
+    if (Math.hypot(mx - c, my - c) > c + 6) continue;
+    const r = Math.max(1.5, Math.min(o.hw, o.hd) * k);
+    mmCtx.beginPath(); mmCtx.arc(mx, my, r, 0, TAU); mmCtx.fill();
   }
 
-  // pickups
   for (const p of pickups) {
-    mmCtx.fillStyle = p.type === "health" ? "#ff6a6a" : "#ffd24d";
-    mmCtx.beginPath(); mmCtx.arc(toMx(p.x), toMz(p.z), 2, 0, TAU); mmCtx.fill();
+    const [mx, my] = toMap(p.x, p.z);
+    mmCtx.fillStyle = p.type === "health" ? "#e2574a" : "#d9b56a";
+    mmCtx.fillRect(mx - 2, my - 2, 4, 4);
   }
 
-  // enemies
   for (const e of enemies) {
     if (!e.alive) continue;
-    mmCtx.fillStyle = MINIMAP_ENEMY_COLOR[e.typeName] || "#e0534a";
-    mmCtx.beginPath();
-    mmCtx.arc(toMx(e.group.position.x), toMz(e.group.position.z), 3, 0, TAU);
-    mmCtx.fill();
+    const [mx, my] = toMap(e.group.position.x, e.group.position.z);
+    mmCtx.fillStyle = MINIMAP_ENEMY_COLOR[e.typeName] || "#e2574a";
+    mmCtx.beginPath(); mmCtx.arc(mx, my, 3.2, 0, TAU); mmCtx.fill();
   }
 
-  // player, as a directional triangle
-  const px = toMx(yawObject.position.x), pz = toMz(yawObject.position.z);
-  mmCtx.save();
-  mmCtx.translate(px, pz);
-  mmCtx.rotate(-player.yaw);
-  mmCtx.fillStyle = "#6ad0ff";
-  mmCtx.beginPath();
-  mmCtx.moveTo(0, -6);
-  mmCtx.lineTo(4, 5);
-  mmCtx.lineTo(-4, 5);
-  mmCtx.closePath();
-  mmCtx.fill();
+  // objective: pinned to the rim when out of range
+  const t = mode === "campaign" ? objTarget() : null;
+  if (t && beacon.visible) {
+    let [ox, oy] = toMap(t.x, t.z);
+    const d = Math.hypot(ox - c, oy - c), lim = c - 8;
+    if (d > lim) { ox = c + (ox - c) / d * lim; oy = c + (oy - c) / d * lim; }
+    mmCtx.strokeStyle = "#d9b56a"; mmCtx.lineWidth = 2;
+    mmCtx.beginPath();
+    mmCtx.moveTo(ox, oy - 6); mmCtx.lineTo(ox + 6, oy); mmCtx.lineTo(ox, oy + 6); mmCtx.lineTo(ox - 6, oy);
+    mmCtx.closePath(); mmCtx.stroke();
+  }
   mmCtx.restore();
+
+  // player, always centre-up
+  mmCtx.fillStyle = "#ece7dc";
+  mmCtx.beginPath();
+  mmCtx.moveTo(c, c - 7); mmCtx.lineTo(c + 5, c + 6); mmCtx.lineTo(c, c + 3); mmCtx.lineTo(c - 5, c + 6);
+  mmCtx.closePath(); mmCtx.fill();
+}
+
+// Compass strip: bearings scroll past a fixed centre tick (0° = north = -Z).
+const COMPASS_PX_PER_DEG = 420 / 180;
+const compassMarks = [];
+(function buildCompass() {
+  const strip = el("compassStrip");
+  const names = { 0: "N", 45: "NE", 90: "E", 135: "SE", 180: "S", 225: "SW", 270: "W", 315: "NW" };
+  for (let b = 0; b < 360; b += 15) {
+    const m = document.createElement("div");
+    if (names[b]) { m.className = "compass-mark" + (b % 90 === 0 ? " cardinal" : ""); m.textContent = names[b]; }
+    else m.className = "compass-mark minor";
+    strip.appendChild(m);
+    compassMarks.push({ el: m, bearing: b });
+  }
+  const o = document.createElement("div");
+  o.className = "compass-mark obj";
+  o.textContent = "◆";
+  strip.appendChild(o);
+  compassMarks.push({ el: o, bearing: 0, objective: true });
+})();
+
+function updateCompass() {
+  const heading = ((-player.yaw * 180 / Math.PI) % 360 + 360) % 360;
+  const t = mode === "campaign" && beacon.visible ? objTarget() : null;
+  for (const m of compassMarks) {
+    let b = m.bearing;
+    if (m.objective) {
+      if (!t) { m.el.style.display = "none"; continue; }
+      b = Math.atan2(t.x - yawObject.position.x, -(t.z - yawObject.position.z)) * 180 / Math.PI;
+    }
+    const off = ((b - heading + 540) % 360) - 180;
+    if (Math.abs(off) > 95) { m.el.style.display = "none"; continue; }
+    m.el.style.display = "";
+    m.el.style.left = `${210 + off * COMPASS_PX_PER_DEG}px`;
+  }
 }
 
 function updateHUD() {
@@ -1580,9 +1984,10 @@ function updateHUD() {
   const slotsEl = el("weaponSlots");
   slotsEl.innerHTML = "";
   player.weapons.forEach((ww, i) => {
+    if (!player.unlocked[i]) return;
     const d = document.createElement("div");
     d.className = "wslot" + (i === player.weaponIndex ? " active" : "");
-    d.textContent = player.unlocked[i] ? (i + 1) : "LOCK";
+    d.textContent = i + 1;
     slotsEl.appendChild(d);
   });
 
@@ -1604,8 +2009,9 @@ let gameState = "menu";
 let screenShake = 0;
 let lastTime = 0;
 
+const SCREENS = ["menu", "howto", "pause", "gameover", "warroom", "kia", "debrief"];
 function setScreen(id) {
-  ["menu", "howto", "pause", "gameover"].forEach(s => el(s).classList.add("hidden"));
+  SCREENS.forEach(s => el(s).classList.add("hidden"));
   if (id) el(id).classList.remove("hidden");
 }
 function loadBest() {
@@ -1633,27 +2039,101 @@ function clearSceneDynamics() {
   decals.forEach(d => scene.remove(d)); decals = [];
 }
 
-function startGame() {
-  clearSceneDynamics();
-  initPlayer();
-  wave = 0; score = 0; kills = 0;
-  waveState = "idle";
+function setHudMode() {
+  const campaign = mode === "campaign";
+  el("topbar").classList.toggle("hidden", campaign);
+  el("objectivePanel").classList.toggle("hidden", !campaign);
+  el("pauseCheckpointBtn").classList.toggle("hidden", !campaign);
+  el("quitBtn").textContent = campaign ? "Abort mission" : "Stand down";
+}
+
+function enterPlay() {
   gameState = "playing";
   setScreen(null);
   el("hud").classList.remove("hidden");
-  startWave();
+  setHudMode();
   Audio_.ensure();
   viewport.requestPointerLock();
 }
 
+async function startEndless() {
+  await assetsReady;
+  mode = "endless";
+  mission = null;
+  beacon.visible = false;
+  applyTimeOfDay("night");
+  buildLevel(null);
+  clearSceneDynamics();
+  initPlayer();
+  stats = freshStats();
+  wave = 0; score = 0; kills = 0;
+  waveState = "idle";
+  enterPlay();
+  startWave();
+}
+
+async function startMission(m) {
+  await assetsReady;
+  mode = "campaign";
+  mission = m;
+  applyTimeOfDay(m.time ?? "night");
+  buildLevel(m);
+  clearSceneDynamics();
+  initPlayer(m.playerStart, m.loadout);
+  stats = freshStats();
+  score = 0; kills = 0;
+  enterPlay();
+  startObjective(0);
+  saveCheckpoint();
+  showWaveBanner(m.name.toUpperCase());
+  Audio_.radioStinger();
+}
+
+function onMissionComplete() {
+  gameState = "complete";
+  if (document.pointerLockElement) document.exitPointerLock();
+
+  const medal = awardMedal(stats);
+  const acc = stats.shotsFired ? Math.round((stats.shotsHit / stats.shotsFired) * 100) : 0;
+  const progress = loadProgress();
+  const prev = progress.completed[mission.id];
+  progress.completed[mission.id] = {
+    bestTime: prev ? Math.min(prev.bestTime, stats.time) : stats.time,
+    bestAccuracy: prev ? Math.max(prev.bestAccuracy, acc) : acc,
+    bestMedal: prev && MEDAL_RANK[prev.bestMedal] > MEDAL_RANK[medal] ? prev.bestMedal : medal,
+  };
+  saveProgress(progress);
+
+  el("debriefMeta").textContent = `${mission.sector} · ${mission.dateText}`.toUpperCase();
+  el("debriefTitle").textContent = mission.name;
+  const medalEl = el("debriefMedal");
+  medalEl.textContent = `${medal.toUpperCase()} MEDAL`;
+  medalEl.className = `medal medal-${medal.toLowerCase()}`;
+  el("aarTime").textContent = fmtTime(stats.time);
+  el("aarAccuracy").textContent = `${acc}%  (${stats.shotsHit} / ${stats.shotsFired})`;
+  el("aarKills").textContent = stats.kills;
+  el("aarDamage").textContent = Math.round(stats.damageTaken);
+  el("aarDeaths").textContent = stats.deaths;
+  el("debriefText").innerHTML = mission.debrief.map(p => `<p>${p}</p>`).join("");
+
+  setTimeout(() => { el("hud").classList.add("hidden"); setScreen("debrief"); }, 2200);
+}
+
 function onPlayerDeath() {
+  if (document.pointerLockElement) document.exitPointerLock();
+  if (mode === "campaign") {
+    gameState = "kia";
+    stats.deaths++;
+    beacon.visible = false;
+    setTimeout(() => { el("hud").classList.add("hidden"); setScreen("kia"); }, 900);
+    return;
+  }
   gameState = "gameover";
   saveBest();
   el("goWave").textContent = wave;
   el("goScore").textContent = score;
   el("goKills").textContent = kills;
   loadBest();
-  if (document.pointerLockElement) document.exitPointerLock();
   setTimeout(() => { el("hud").classList.add("hidden"); setScreen("gameover"); }, 900);
 }
 function pauseGame() {
@@ -1667,16 +2147,86 @@ function resumeGame() {
   viewport.requestPointerLock();
 }
 
-el("startBtn").onclick = () => { loadBest(); startGame(); };
+function retryFromCheckpoint() {
+  restoreCheckpoint();
+  enterPlay();
+}
+
+function abortToWarRoom() {
+  gameState = "menu";
+  mode = "endless";
+  beacon.visible = false;
+  clearSceneDynamics();
+  el("hud").classList.add("hidden");
+  if (document.pointerLockElement) document.exitPointerLock();
+  openWarRoom();
+}
+
+//////////////////////// WAR ROOM + BRIEFING ////////////////////////
+let briefingMission = null;
+function openWarRoom() {
+  const progress = loadProgress();
+  const list = el("missionList");
+  list.innerHTML = "";
+  let firstOpen = null;
+  MISSIONS.forEach((m, i) => {
+    const unlocked = missionUnlocked(i, progress);
+    const done = progress.completed[m.id];
+    const card = document.createElement("button");
+    card.className = "mission-card" + (unlocked ? "" : " locked") + (done ? " done" : "");
+    card.disabled = !unlocked;
+    card.dataset.id = m.id;
+    let status;
+    if (done) status = `Completed · ${done.bestMedal} · ${fmtTime(done.bestTime)}`;
+    else if (unlocked) status = "Ready";
+    else if (!m.available) status = `In development · Phase ${m.phase}`;
+    else status = "Complete the previous mission";
+    card.innerHTML = `
+      <div class="mc-num">${String(i + 1).padStart(2, "0")}</div>
+      <div class="mc-meta">${m.sector} · ${m.dateText}</div>
+      <div class="mc-name">${m.name}</div>
+      <div class="mc-status">${status}</div>`;
+    if (unlocked) {
+      card.onclick = () => openBriefing(m);
+      if (!firstOpen || (!progress.completed[m.id] && progress.completed[firstOpen.id])) firstOpen = m;
+    }
+    list.appendChild(card);
+  });
+  setScreen("warroom");
+  const keep = briefingMission && MISSIONS.indexOf(briefingMission) >= 0 && missionUnlocked(MISSIONS.indexOf(briefingMission), progress);
+  openBriefing(keep ? briefingMission : firstOpen);
+}
+
+function openBriefing(m) {
+  briefingMission = m;
+  el("missionList").querySelectorAll(".mission-card").forEach(c => c.classList.toggle("selected", c.dataset.id === m.id));
+  el("briefMeta").textContent = `${m.sector} · ${m.dateText}`.toUpperCase();
+  el("briefTitle").textContent = m.name;
+  el("briefSub").textContent = m.subtitle;
+  el("briefText").innerHTML = m.briefing.map(p => `<p>${p}</p>`).join("");
+  el("briefObjectives").innerHTML = m.objectives.map(o => `<li>${o.text}</li>`).join("");
+  el("briefNote").textContent = m.note || "";
+}
+
+el("campaignBtn").onclick = openWarRoom;
+el("startBtn").onclick = () => { loadBest(); startEndless(); };
 el("howtoBtn").onclick = () => setScreen("howto");
 el("backBtn").onclick = () => setScreen("menu");
+el("warroomBackBtn").onclick = () => setScreen("menu");
+el("briefStartBtn").onclick = () => startMission(briefingMission);
 el("resumeBtn").onclick = resumeGame;
+el("pauseCheckpointBtn").onclick = retryFromCheckpoint;
 el("quitBtn").onclick = () => {
+  if (mode === "campaign") { abortToWarRoom(); return; }
   gameState = "menu"; el("hud").classList.add("hidden"); loadBest(); setScreen("menu");
   if (document.pointerLockElement) document.exitPointerLock();
 };
-el("retryBtn").onclick = () => startGame();
+el("retryBtn").onclick = () => startEndless();
 el("menuBtn").onclick = () => { loadBest(); setScreen("menu"); };
+el("kiaRetryBtn").onclick = retryFromCheckpoint;
+el("kiaRestartBtn").onclick = () => startMission(mission);
+el("kiaAbortBtn").onclick = abortToWarRoom;
+el("debriefBtn").onclick = () => { gameState = "menu"; mode = "endless"; openWarRoom(); };
 loadBest();
 
 //////////////////////// PLAYER UPDATE ////////////////////////
@@ -1717,8 +2267,15 @@ function updatePlayer(dt) {
   move.addScaledVector(forward, -mvz).addScaledVector(right, mvx);
   if (move.lengthSq() > 0) move.normalize();
 
-  yawObject.position.x += move.x * speed * dt;
-  yawObject.position.z += move.z * speed * dt;
+  // climbing costs speed; near-vertical faces can't be walked up at all
+  if (move.lengthSq() > 0) {
+    const px = yawObject.position.x, pz = yawObject.position.z;
+    const probe = 0.6;
+    const grade = (groundY(px + move.x * probe, pz + move.z * probe) - groundY(px, pz)) / probe;
+    const climb = grade > 0.95 ? 0 : clamp(1 - Math.max(0, grade) * 0.55, 0.4, 1);
+    yawObject.position.x += move.x * speed * climb * dt;
+    yawObject.position.z += move.z * speed * climb * dt;
+  }
   resolveCircleObstacles(yawObject.position, player.radius);
   // also collide against enemies — without this the player can walk straight
   // through/into an enemy's position, forcing a point-blank overlap that no
@@ -1738,7 +2295,8 @@ function updatePlayer(dt) {
   yawObject.position.z = clamp(yawObject.position.z, -ARENA_HALF + 1, ARENA_HALF - 1);
 
   const targetEye = player.crouching ? player.eyeCrouch : player.eyeStand;
-  yawObject.position.y = lerp(yawObject.position.y, targetEye, Math.min(1, dt * 10));
+  player.eyeH = lerp(player.eyeH, targetEye, Math.min(1, dt * 10));
+  yawObject.position.y = groundY(yawObject.position.x, yawObject.position.z) + player.eyeH;
 
   if (sprinting) player.stamina = clamp(player.stamina - 28 * dt, 0, 100);
   else player.stamina = clamp(player.stamina + (moving ? 10 : 20) * dt, 0, 100);
@@ -1809,7 +2367,13 @@ function update(dt) {
 
   updateEnemies(dt);
   updatePickups(dt);
-  updateWaveLogic(dt);
+  if (mode === "campaign") {
+    stats.time += dt;
+    updateObjective(dt);
+    if (beacon.visible) beaconMat.opacity = 0.16 + Math.sin(performance.now() / 400) * 0.06;
+  } else {
+    updateWaveLogic(dt);
+  }
   updateEffects(dt);
 
   screenShake = Math.max(0, screenShake - dt * 3);
@@ -1819,17 +2383,96 @@ function update(dt) {
     camera.rotation.z = 0;
   }
 
-  campLight.intensity = 1.2 + Math.sin(performance.now() / 500) * 0.2;
+  campLight.intensity = campLightBase * (1 + Math.sin(performance.now() / 500) * 0.17);
 
   updateHUD();
   updateMinimap();
+  updateCompass();
+}
+
+// slow drift over the valley behind the menus
+const MENU_CAM = { x: 12, z: 50, eye: 3.4 };
+function updateMenuCamera(ts) {
+  const t = ts / 1000;
+  yawObject.position.set(MENU_CAM.x, groundY(MENU_CAM.x, MENU_CAM.z) + MENU_CAM.eye, MENU_CAM.z);
+  yawObject.rotation.y = 0.12 + Math.sin(t * 0.05) * 0.2;
+  pitchObject.rotation.x = -0.03 + Math.sin(t * 0.031) * 0.015;
+  camera.position.set(0, 0, 0);
+  camera.rotation.z = 0;
 }
 
 function loop(ts) {
   const dt = lastTime ? (ts - lastTime) / 1000 : 0;
   lastTime = ts;
   if (gameState === "playing") update(dt);
+  else if (gameState === "menu") updateMenuCamera(ts);
+  gunGroup.visible = gameState !== "menu";
   composer.render();
   requestAnimationFrame(loop);
 }
 requestAnimationFrame(loop);
+
+// once the scanned rocks are in, put the prologue valley at dusk behind the menu
+assetsReady.then(() => {
+  if (gameState !== "menu") return;
+  applyTimeOfDay("dusk");
+  buildLevel(MISSIONS[0]);
+});
+
+// Dev-only snapshot boot (see main.js): jump straight to a screen or scene.
+const SNAP = new URLSearchParams(location.search);
+if (SNAP.get("snapshot")) {
+  (async () => {
+    if (SNAP.get("test") === "clearprogress") {
+      localStorage.removeItem(PROGRESS_KEY);
+      console.warn("[flow] progress cleared:", localStorage.getItem(PROGRESS_KEY));
+      return;
+    }
+    const screen = SNAP.get("screen");
+    if (screen === "warroom") { openWarRoom(); return; }
+    if (screen === "briefing") { openBriefing(MISSIONS[0]); return; }
+    if (screen === "menu") return;
+    const m = MISSIONS.find(x => x.id === SNAP.get("mission"));
+    if (m) await startMission(m); else await startEndless();
+    const cam = (SNAP.get("cam") || "").split(",").map(Number);
+    if (cam.length === 4) {
+      yawObject.position.x = cam[0]; yawObject.position.z = cam[1];
+      player.yaw = cam[2]; player.pitch = cam[3];
+    }
+    if (SNAP.get("hud") === "0") el("hud").classList.add("hidden");
+    el("waveBanner").classList.add("hidden");
+    if (SNAP.get("test") === "flow") await runFlowTest();
+  })();
+}
+
+// Dev-only regression run of a mission's objective chain (main.js prints warnings).
+async function runFlowTest() {
+  const log = (...a) => console.warn("[flow]", ...a);
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+  const keepAlive = () => { player.health = player.maxHealth; };
+  const o0 = mission.objectives[0];
+  yawObject.position.x = o0.x; yawObject.position.z = o0.z + 1;
+  await wait(600);
+  log("1 reach ->", objIndex, "|", el("objText").textContent, "| checkpoint at", checkpoint.objIndex);
+  for (let i = 0; i < 90 && objIndex === 1; i++) {
+    keepAlive();
+    enemies.forEach(e => e.alive && damageEnemy(e, 999));
+    await wait(300);
+  }
+  log("2 survive ->", objIndex, "|", el("objText").textContent, "| hostiles", enemies.length);
+  damagePlayer(99999);
+  await wait(1300);
+  log("3 KIA screen shown:", !el("kia").classList.contains("hidden"), "| deaths", stats.deaths);
+  retryFromCheckpoint();
+  await wait(500);
+  log("4 retry ->", objIndex, "| alive", player.alive, "| defenders", enemies.length,
+      "| player y above ground", (yawObject.position.y - groundY(yawObject.position.x, yawObject.position.z)).toFixed(2));
+  for (let i = 0; i < 30 && gameState === "playing"; i++) {
+    keepAlive();
+    enemies.forEach(e => e.alive && damageEnemy(e, 999));
+    await wait(300);
+  }
+  await wait(2600);
+  log("5 debrief shown:", !el("debrief").classList.contains("hidden"), "|", el("aarTime").textContent,
+      "|", el("debriefMedal").textContent, "| saved:", JSON.stringify(loadProgress().completed));
+}

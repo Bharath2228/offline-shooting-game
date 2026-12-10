@@ -15,73 +15,148 @@
 <body>
 
 <div id="viewport"></div>
+<div id="grain"></div>
 
 <!-- ===================== MAIN MENU ===================== -->
-<div id="menu" class="screen">
-  <div class="menu-box">
-    <h1>OPERATION<span>SENTINEL</span></h1>
-    <p class="tagline">Hold the outpost. The frontier does not sleep.</p>
+<div id="menu" class="screen side">
+  <div class="side-panel">
+    <div class="eyebrow">KARGIL SECTOR · 1999</div>
+    <h1 class="title">OPERATION<br><span>SENTINEL</span></h1>
 
-    <div class="menu-stats">
-      <div><span id="bestWave">0</span><label>Best Assault</label></div>
-      <div><span id="bestScore">0</span><label>Best Score</label></div>
-      <div><span id="bestKills">0</span><label>Confirmed Kills</label></div>
+    <nav class="menu-list">
+      <button id="campaignBtn" class="menu-item primary">Campaign</button>
+      <button id="startBtn" class="menu-item">Endless Defense</button>
+      <button id="howtoBtn" class="menu-item">Field Manual</button>
+    </nav>
+
+    <div class="records">
+      <div class="records-label">Endless Defense records</div>
+      <div class="records-row">
+        <div><span id="bestWave">0</span>assault</div>
+        <div><span id="bestScore">0</span>score</div>
+        <div><span id="bestKills">0</span>kills</div>
+      </div>
     </div>
 
-    <button id="startBtn" class="btn">BEGIN DUTY</button>
-    <button id="howtoBtn" class="btn secondary">FIELD MANUAL</button>
-
-    <div class="credits">Fully offline. No assets downloaded — everything rendered on-device.</div>
+    <div class="footnote">Runs fully offline.</div>
   </div>
 </div>
 
-<!-- ===================== HOW TO PLAY ===================== -->
-<div id="howto" class="screen hidden">
-  <div class="menu-box">
-    <h2>FIELD MANUAL</h2>
-    <div class="howto-grid">
-      <div><b>WASD</b><span>Move</span></div>
-      <div><b>MOUSE</b><span>Look / Aim</span></div>
-      <div><b>LEFT CLICK</b><span>Fire</span></div>
-      <div><b>R</b><span>Reload</span></div>
-      <div><b>1-4 / SCROLL</b><span>Switch Weapon</span></div>
-      <div><b>SHIFT</b><span>Sprint</span></div>
-      <div><b>CTRL</b><span>Crouch</span></div>
-      <div><b>ESC</b><span>Pause</span></div>
+<!-- ===================== FIELD MANUAL ===================== -->
+<div id="howto" class="screen side hidden">
+  <div class="side-panel">
+    <div class="eyebrow">CONTROLS</div>
+    <h2 class="screen-title">Field Manual</h2>
+    <div class="keys">
+      <div><kbd>W A S D</kbd><span>Move</span></div>
+      <div><kbd>Mouse</kbd><span>Look / aim</span></div>
+      <div><kbd>Left click</kbd><span>Fire</span></div>
+      <div><kbd>R</kbd><span>Reload</span></div>
+      <div><kbd>1 – 4</kbd><span>Switch weapon</span></div>
+      <div><kbd>Shift</kbd><span>Sprint</span></div>
+      <div><kbd>Ctrl</kbd><span>Crouch</span></div>
+      <div><kbd>Esc</kbd><span>Pause</span></div>
     </div>
-    <p class="hint">You are holding a forward outpost on a contested frontier. Infiltrators probe the wire after dark —
-    mow down Riflemen, dodge Chargers before they close distance, watch for the red laser of a Marksman's telegraph,
-    and bring heavier fire for armored Heavies. Ammo crates and medkits appear between assaults — walk over them to resupply.
-    Click to lock your mouse to the window; press ESC to release it and pause.</p>
-    <p class="hint" style="margin-top:-10px; font-size:10px; opacity:0.6;">Weapon-fire audio: recordings by Vincent Sevedge (CC-BY 3.0) and KuraiWolf (CC-BY 4.0), via OpenGameArt.org.</p>
-    <button id="backBtn" class="btn">BACK</button>
+    <p class="body-text">Climbing costs speed. Riflemen trade fire from range, chargers close fast,
+      heavies soak damage, and a marksman's red laser means a shot is coming — break line of sight.
+      Click in the window to capture the mouse; Esc releases it and pauses.</p>
+    <p class="credit">Weapon-fire audio: recordings by Vincent Sevedge (CC-BY 3.0) and KuraiWolf (CC-BY 4.0), via OpenGameArt.org.
+      Terrain, rock and fabric textures and rock scans: Poly Haven and ambientCG (CC0). Type: Barlow (OFL).</p>
+    <nav class="menu-list">
+      <button id="backBtn" class="menu-item">Back</button>
+    </nav>
+  </div>
+</div>
+
+<!-- ===================== WAR ROOM (mission list + briefing) ===================== -->
+<div id="warroom" class="screen hidden">
+  <div class="warroom">
+    <div class="wr-list">
+      <div class="eyebrow">OPERATION VIJAY · KARGIL DISTRICT</div>
+      <h2 class="screen-title">War Room</h2>
+      <div id="missionList" class="mission-list"></div>
+      <nav class="menu-list">
+        <button id="warroomBackBtn" class="menu-item">Back</button>
+      </nav>
+    </div>
+    <div class="wr-brief" id="briefing">
+      <div class="eyebrow" id="briefMeta"></div>
+      <h2 class="brief-title" id="briefTitle"></h2>
+      <div class="brief-sub" id="briefSub"></div>
+      <div id="briefText" class="body-text"></div>
+      <div class="section-label">Objectives</div>
+      <ol id="briefObjectives" class="brief-obj"></ol>
+      <div class="brief-note" id="briefNote"></div>
+      <button id="briefStartBtn" class="cta">Begin mission</button>
+    </div>
+  </div>
+</div>
+
+<!-- ===================== KILLED IN ACTION ===================== -->
+<div id="kia" class="screen side hidden">
+  <div class="side-panel">
+    <div class="eyebrow danger">STATUS</div>
+    <h2 class="screen-title">Killed in action</h2>
+    <p class="body-text">Your section pulls back to the last secured position.</p>
+    <nav class="menu-list">
+      <button id="kiaRetryBtn" class="menu-item primary">Retry from checkpoint</button>
+      <button id="kiaRestartBtn" class="menu-item">Restart mission</button>
+      <button id="kiaAbortBtn" class="menu-item">Abort to War Room</button>
+    </nav>
+  </div>
+</div>
+
+<!-- ===================== DEBRIEF / AFTER-ACTION REPORT ===================== -->
+<div id="debrief" class="screen side hidden">
+  <div class="side-panel wide">
+    <div class="eyebrow" id="debriefMeta"></div>
+    <h2 class="screen-title" id="debriefTitle"></h2>
+    <div class="brief-sub">Mission complete — after-action report</div>
+    <div id="debriefMedal" class="medal"></div>
+    <table class="aar">
+      <tr><td>Time</td><td id="aarTime"></td></tr>
+      <tr><td>Accuracy</td><td id="aarAccuracy"></td></tr>
+      <tr><td>Hostiles neutralised</td><td id="aarKills"></td></tr>
+      <tr><td>Damage taken</td><td id="aarDamage"></td></tr>
+      <tr><td>Times killed in action</td><td id="aarDeaths"></td></tr>
+    </table>
+    <div class="section-label">After the battle</div>
+    <div id="debriefText" class="body-text"></div>
+    <button id="debriefBtn" class="cta">Return to War Room</button>
   </div>
 </div>
 
 <!-- ===================== PAUSE ===================== -->
-<div id="pause" class="screen hidden">
-  <div class="menu-box">
-    <h2>POSITION HELD</h2>
-    <button id="resumeBtn" class="btn">RESUME</button>
-    <button id="quitBtn" class="btn secondary">STAND DOWN (MAIN MENU)</button>
+<div id="pause" class="screen side hidden">
+  <div class="side-panel">
+    <div class="eyebrow">PAUSED</div>
+    <h2 class="screen-title">Position held</h2>
+    <nav class="menu-list">
+      <button id="resumeBtn" class="menu-item primary">Resume</button>
+      <button id="pauseCheckpointBtn" class="menu-item hidden">Restart from checkpoint</button>
+      <button id="quitBtn" class="menu-item">Stand down</button>
+    </nav>
   </div>
 </div>
 
-<!-- ===================== GAME OVER ===================== -->
-<div id="gameover" class="screen hidden">
-  <div class="menu-box">
-    <h2 class="go-title">OUTPOST OVERRUN</h2>
-    <div class="menu-stats">
-      <div><span id="goWave">0</span><label>Assault Reached</label></div>
-      <div><span id="goScore">0</span><label>Score</label></div>
-      <div><span id="goKills">0</span><label>Confirmed Kills</label></div>
+<!-- ===================== GAME OVER (endless) ===================== -->
+<div id="gameover" class="screen side hidden">
+  <div class="side-panel">
+    <div class="eyebrow danger">ENDLESS DEFENSE</div>
+    <h2 class="screen-title">Outpost overrun</h2>
+    <div class="records-row big">
+      <div><span id="goWave">0</span>assault</div>
+      <div><span id="goScore">0</span>score</div>
+      <div><span id="goKills">0</span>kills</div>
     </div>
-    <button id="retryBtn" class="btn">RETAKE POSITION</button>
-    <button id="menuBtn" class="btn secondary">MAIN MENU</button>
+    <nav class="menu-list">
+      <button id="retryBtn" class="menu-item primary">Retake position</button>
+      <button id="menuBtn" class="menu-item">Main menu</button>
+    </nav>
   </div>
 </div>
 
-<!-- ===================== WAVE BANNER ===================== -->
+<!-- ===================== BANNER ===================== -->
 <div id="waveBanner" class="hidden">
   <div id="waveBannerText"></div>
 </div>
@@ -90,33 +165,40 @@
 <div id="hud" class="hidden">
   <div id="vignette"></div>
 
+  <div id="compass"><div id="compassStrip"></div><div class="compass-tick"></div></div>
+
   <div id="topbar">
-    <div class="wavebox">ASSAULT <span id="hudWave">1</span></div>
-    <div class="scorebox">SCORE <span id="hudScore">0</span></div>
-    <div class="killbox">KILLS <span id="hudKills">0</span></div>
+    <div id="wavebox">ASSAULT <span id="hudWave">1</span></div>
+    <div>SCORE <span id="hudScore">0</span></div>
+    <div>KILLS <span id="hudKills">0</span></div>
   </div>
+
+  <div id="objectivePanel" class="hidden">
+    <div class="obj-label">Objective <span id="objCount"></span></div>
+    <div id="objText"></div>
+    <div id="objProgress"></div>
+  </div>
+  <div id="toast" class="hidden"></div>
 
   <div id="minimapBox">
-    <canvas id="minimap" width="160" height="160"></canvas>
+    <canvas id="minimap" width="200" height="200"></canvas>
   </div>
 
-  <div id="bottombar">
-    <div id="statusBars">
-      <div class="bar health"><div id="healthFill" class="fill"></div><span id="healthText">100</span></div>
-      <div class="bar stamina"><div id="staminaFill" class="fill"></div></div>
-    </div>
+  <div id="status">
+    <div class="bar health"><div id="healthFill" class="fill"></div></div>
+    <div class="bar stamina"><div id="staminaFill" class="fill"></div></div>
+    <div id="healthText">100</div>
+  </div>
 
-    <div id="weaponPanel">
-      <div id="weaponName">INSAS RIFLE</div>
-      <div id="ammoRow">
-        <span id="ammoMag">30</span><span class="sep">/</span><span id="ammoReserve">90</span>
-      </div>
-      <div id="reloadBar"><div id="reloadFill"></div></div>
-      <div id="weaponSlots"></div>
-    </div>
+  <div id="weaponPanel">
+    <div id="ammoRow"><span id="ammoMag">30</span><span id="ammoReserve">90</span></div>
+    <div id="weaponName">INSAS RIFLE</div>
+    <div id="reloadBar"><div id="reloadFill"></div></div>
+    <div id="weaponSlots"></div>
   </div>
 
   <div id="crosshair">
+    <div class="ch-dot"></div>
     <div class="ch-line ch-top"></div>
     <div class="ch-line ch-bottom"></div>
     <div class="ch-line ch-left"></div>
@@ -124,8 +206,8 @@
   </div>
 
   <div id="hitmarker"></div>
-  <div id="lowAmmoWarn" class="hidden">RELOAD</div>
-  <div id="clickToPlay" class="hidden">CLICK TO AIM</div>
+  <div id="lowAmmoWarn" class="hidden">Reload</div>
+  <div id="clickToPlay" class="hidden">Click to aim</div>
 </div>
 
 <script type="module" src="game.js"></script>

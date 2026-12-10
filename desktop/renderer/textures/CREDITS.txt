@@ -1,8 +1,11 @@
-PBR texture credits (bundled locally, CC0 — no attribution legally required, credited anyway):
+Texture credits (bundled locally; CC0 — no attribution legally required, credited anyway):
 
-ground_*.jpg  — "Dirt" texture, Poly Haven (https://polyhaven.com/a/dirt), CC0
-bunker_*.jpg  — "Chipped Concrete" texture, Poly Haven (https://polyhaven.com/a/chipped_concrete), CC0
-rock_*.jpg    — "Dark Rock" texture, Poly Haven (https://polyhaven.com/a/dark_rock), CC0
-metal_*.jpg   — "Metal Plate" texture, Poly Haven (https://polyhaven.com/a/metal_plate), CC0
+scree_*.jpg    — "Dry Ground Rocks", Poly Haven (https://polyhaven.com/a/dry_ground_rocks), CC0
+cliff_*.jpg    — "Rock Face", Poly Haven (https://polyhaven.com/a/rock_face), CC0
+sandbag_*.jpg  — "Hessian 230", Poly Haven (https://polyhaven.com/a/hessian_230), CC0
+snow_*.jpg     — "Snow 006", ambientCG (https://ambientcg.com/a/Snow006), CC0
 
-All textures: diffuse + normal (OpenGL) + roughness maps, 1k resolution, JPEG.
+All: diffuse + normal (OpenGL) + roughness maps, 1k resolution, JPEG.
+
+Rock models (models/rocks/) — "Moon Rock" 02, 03, 06, 07, Poly Haven (https://polyhaven.com/models), CC0.
+Fonts (fonts/) — Barlow and Barlow Condensed, The Barlow Project Authors, SIL Open Font License 1.1 (see fonts/OFL.txt).
